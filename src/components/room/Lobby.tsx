@@ -132,7 +132,7 @@ export function Lobby({ state, me, actions, onLeave }: { state: TimedState; me: 
             onChange={(e) => actions.updateSettings({ turnSeconds: Number(e.target.value) })}
             className="w-full accent-sun disabled:opacity-60"
           />
-          <p className="text-xs text-cream/50">Shrinks by 0.5s every full rotation, down to 4s.</p>
+          <p className="text-xs text-cream/50">The same for every turn, all game long.</p>
         </Row>
 
         <Row label="Lives" value={"❤️".repeat(s.lives)}>

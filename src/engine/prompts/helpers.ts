@@ -15,6 +15,11 @@ export const STAT_LABEL: Record<StatKey, string> = {
 
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const typeLabel = (t: string) => cap(t);
+export const EGG_GROUP_LABEL: Record<string, string> = {
+  monster: "Monster", water1: "Water 1", water2: "Water 2", water3: "Water 3", bug: "Bug",
+  flying: "Flying", ground: "Field", fairy: "Fairy", plant: "Grass", humanshape: "Human-Like",
+  mineral: "Mineral", indeterminate: "Amorphous", dragon: "Dragon", "no-eggs": "Undiscovered",
+};
 /** "a Fire-type", "an Ice-type". */
 export const aType = (t: string) => `${/^[aeiou]/i.test(t) ? "an" : "a"} ${typeLabel(t)}-type`;
 

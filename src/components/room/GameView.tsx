@@ -83,7 +83,9 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
         setBreakingId(e.playerId);
         setPreview(null);
         say(
-          e.playerId === me ? "💔 Out of time! New prompt…" : `💔 ${nick(e.playerId)} ran out of time. New prompt…`,
+          e.playerId === me
+            ? `💔 Out of time! ${e.retired ? "New prompt…" : "Same prompt, next player…"}`
+            : `💔 ${nick(e.playerId)} ran out of time. ${e.retired ? "New prompt…" : "Same prompt, next player…"}`,
           e.couldHaveSaid.length ? `Could've said: ${e.couldHaveSaid.join(", ")}` : undefined,
         );
         break;
@@ -198,6 +200,11 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
           : `${state.wall.length} found · everyone needs ${ANSWERS_PER_PLAYER}`}
         {prompt.scope ? ` · ${prompt.scope}` : ""} ▼
       </p>
+      {state.misses > 0 && (
+        <p className="mt-1 font-pixel text-xs font-semibold text-pink-300">
+          💔 {state.misses} miss · one more and the prompt changes
+        </p>
+      )}
     </section>
   ) : null;
 

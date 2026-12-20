@@ -6,14 +6,13 @@ import { ALL_CATEGORY_IDS, MAX_GEN, MIN_GEN, type CategoryId } from "../src/shar
 import {
   ANSWERS_PER_PLAYER,
   BLESSING_THRESHOLD,
+  MISSES_PER_PROMPT,
   DEFAULT_SETTINGS,
   MAX_BONUS_LIVES,
   MAX_PLAYERS,
   MIN_PLAYERS,
-  MIN_TURN_SECONDS,
   REJOIN_GRACE_MS,
   SETTING_LIMITS,
-  TURN_SHRINK_SECONDS,
   sanitizeNickname,
   type BotKind,
   type GameEvent,
@@ -78,6 +77,8 @@ export class Room {
   private wall: WallEntry[] = [];
   /** Players who have skipped the current prompt (only possible while nobody has answered it). */
   private skipped = new Set<string>();
+  /** How many turns have run out of time on the current prompt. */
+  private misses = 0;
   private gameAnswers: WallEntry[] = [];
   private turnPlayerId: string | null = null;
   private lastTurnPlayerId: string | null = null;
@@ -85,7 +86,6 @@ export class Room {
   private turnDurationMs = 0;
   private phaseEndsAt: number | null = null;
   private phaseDurationMs: number | null = null;
-  private turnsTaken = 0;
   private seq = 0;
   private eliminations = 0;
   private recentPrompts: string[] = [];
@@ -277,7 +277,6 @@ export class Room {
     for (const p of this.players) {
       Object.assign(p, { lives: this.settings.lives, points: 0, blessing: 0, answers: 0, eliminated: false, eliminatedOrder: null, best: null });
     }
-    this.turnsTaken = 0;
     this.round = 0;
     this.eliminations = 0;
     this.gameAnswers = [];
@@ -346,8 +345,6 @@ export class Room {
     if (!p.best || entry.points > p.best.points) p.best = entry;
     this.deps.io.emit({ type: "accepted", entry });
     this.bless(p);
-
-    this.turnsTaken += 1;
     this.turnPlayerId = null;
     if (this.used.size >= this.prompt.key.answers.size) this.roundOver("exhausted");
     else if (this.quotaMet()) this.roundOver("quota");
@@ -356,7 +353,7 @@ export class Room {
 
   /**
    * Skip the prompt you were dealt. Only allowed until someone answers it: a correct answer puts the
-   * prompt in play. The turn passes to the next player (no life lost, no clock shrink), and once every
+   * prompt in play. The turn passes to the next player (no life lost), and once every
    * active player has skipped, a fresh prompt replaces it.
    */
   pass(playerId: string) {
@@ -393,6 +390,7 @@ export class Room {
     this.used = new Set();
     this.wall = [];
     this.skipped = new Set();
+    this.misses = 0;
     this.phase = "intro";
     this.turnPlayerId = null;
     this.phaseEndsAt = Date.now() + introMs;
@@ -427,11 +425,8 @@ export class Room {
       this.changed();
       return;
     }
-    const alive = this.players.filter((p) => !p.eliminated).length;
-    const rotations = Math.floor(this.turnsTaken / Math.max(1, alive));
-    const floor = Math.min(MIN_TURN_SECONDS, this.settings.turnSeconds);
-    const seconds = Math.max(floor, this.settings.turnSeconds - TURN_SHRINK_SECONDS * rotations);
-    this.turnDurationMs = Math.round(seconds * 1000);
+    // Every turn gets the host's chosen time, however long the game runs.
+    this.turnDurationMs = Math.round(this.settings.turnSeconds * 1000);
     this.turnEndsAt = Date.now() + this.turnDurationMs;
     this.turnPlayerId = next.id;
     this.lastTurnPlayerId = next.id;
@@ -507,18 +502,21 @@ export class Room {
   private onTimeout() {
     const p = this.turnPlayerId ? this.player(this.turnPlayerId) : undefined;
     if (!p || this.phase !== "turn") return;
-    this.turnsTaken += 1;
     p.lives = Math.max(0, p.lives - 1);
-    // The prompt is retired below, so its answers are safe to reveal now.
-    const couldHaveSaid = this.sampleMissed(3).map((m) => m.name);
-    this.deps.io.emit({ type: "timeout", playerId: p.id, livesLeft: p.lives, couldHaveSaid });
+    this.misses += 1;
+    // The first miss keeps the prompt going for another go round; the second retires it.
+    const retired = this.misses >= MISSES_PER_PROMPT;
+    // A retired prompt's answers are safe to reveal; one still in play must stay secret.
+    const couldHaveSaid = retired ? this.sampleMissed(3).map((m) => m.name) : [];
+    this.deps.io.emit({ type: "timeout", playerId: p.id, livesLeft: p.lives, retired, couldHaveSaid });
     if (p.lives === 0) this.eliminate(p);
     // A full blessing bar that was waiting for room (already at the life cap) pays out now.
     else this.bless(p);
     this.turnPlayerId = null;
     if (this.checkGameOver()) return;
-    // A lost life retires the prompt: after the heart-break beat, the next player starts a fresh one.
-    this.schedule(TIMEOUT_BEAT_MS, () => this.startRound(ROTATE_INTRO_MS));
+    // After the heart-break beat the game moves on: a fresh prompt if this was the last miss, otherwise
+    // the next player carries on with the same one.
+    this.schedule(TIMEOUT_BEAT_MS, () => (retired ? this.startRound(ROTATE_INTRO_MS) : this.nextTurn()));
     this.changed();
   }
 
@@ -708,6 +706,7 @@ export class Room {
         : null,
       wall: this.wall,
       skipped: [...this.skipped],
+      misses: this.misses,
       turn: this.turnPlayerId
         ? { playerId: this.turnPlayerId, endsInMs: Math.max(0, this.turnEndsAt - now), durationMs: this.turnDurationMs }
         : null,

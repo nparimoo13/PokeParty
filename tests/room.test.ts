@@ -140,36 +140,69 @@ describe("turns", () => {
     expect(t.state().turn!.playerId).not.toBe(second);
   });
 
-  it("takes a life when the timer runs out, then rotates to a fresh prompt", () => {
+  it("takes a life on a miss but keeps the prompt for another go round", () => {
     const t = setup();
     const players = startGame(t);
     const first = t.state().turn!.playerId;
-    const firstPrompt = t.state().prompt!.text;
+    const prompt = t.state().prompt!.text;
     t.room.submit(first, freeAnswers(t)[0]);
     const second = t.state().turn!.playerId;
     vi.advanceTimersByTime(turnLength(t));
 
     const [timeout] = t.eventsOf("timeout");
-    expect(timeout).toMatchObject({ type: "timeout", playerId: second, livesLeft: 2 });
-    // The retired prompt's answers are revealed: real, unclaimed answers to that prompt.
+    expect(timeout).toMatchObject({ playerId: second, livesLeft: 2, retired: false });
+    // The prompt is still live, so nothing about its answers is given away.
+    expect(timeout.couldHaveSaid).toEqual([]);
+    expect(t.state().turn).toBeNull();
+    expect(t.state().misses).toBe(1);
+
+    // After the heart-break beat the next player carries on with the same prompt, no new intro.
+    vi.advanceTimersByTime(TIMEOUT_BEAT_MS);
+    const s = t.state();
+    expect(s.phase).toBe("turn");
+    expect(s.round).toBe(1);
+    expect(s.prompt!.text).toBe(prompt);
+    expect(s.wall).toHaveLength(1);
+    const order = players.map((p) => p.id);
+    expect(s.turn!.playerId).toBe(order[(order.indexOf(second) + 1) % order.length]);
+  });
+
+  it("gives everyone another go before a second miss retires the prompt", () => {
+    const t = setup();
+    const players = startGame(t);
+    const prompt = t.state().prompt!.text;
+    timeOut(t); // first miss: same prompt carries on
+    expect(t.state().prompt!.text).toBe(prompt);
+    // The rest of the table answers fine; the prompt stays in play.
+    for (let i = 0; i < players.length - 1; i++) {
+      t.room.submit(t.state().turn!.playerId, freeAnswers(t)[0]);
+      vi.advanceTimersByTime(200);
+    }
+    expect(t.state().prompt!.text).toBe(prompt);
+    expect(t.state().misses).toBe(1);
+
+    // A second miss, from anyone, retires it.
+    const second = t.state().turn!.playerId;
+    vi.advanceTimersByTime(turnLength(t));
+    const timeout = t.eventsOf("timeout").at(-1)!;
+    expect(timeout).toMatchObject({ playerId: second, retired: true });
     expect(timeout.couldHaveSaid.length).toBeGreaterThan(0);
     expect(timeout.couldHaveSaid.every((n) => freeAnswers(t).includes(n))).toBe(true);
-    expect(t.state().turn).toBeNull();
 
     vi.advanceTimersByTime(TIMEOUT_BEAT_MS);
     const s = t.state();
     expect(s.phase).toBe("intro");
     expect(s.round).toBe(2);
-    expect(s.prompt!.text).not.toBe(firstPrompt);
+    expect(s.prompt!.text).not.toBe(prompt);
     expect(s.wall).toHaveLength(0);
+    expect(s.misses).toBe(0);
     expect(s.phaseDurationMs).toBe(ROTATE_INTRO_MS);
 
-    // The player after the one who timed out opens the new prompt.
+    // The player after the one who missed last opens the new prompt.
     vi.advanceTimersByTime(ROTATE_INTRO_MS);
     const order = players.map((p) => p.id);
     expect(t.state().turn!.playerId).toBe(order[(order.indexOf(second) + 1) % order.length]);
   });
-
   it("keeps the same prompt while answers keep coming", () => {
     const t = setup();
     startGame(t);
@@ -183,7 +216,7 @@ describe("turns", () => {
     expect(t.state().wall).toHaveLength(4);
   });
 
-  it("shrinks the timer by 0.5 s per full rotation, down to 4 s", () => {
+  it("keeps every turn the same length, however long the game runs", () => {
     const t = setup();
     startGame(t, ["A", "B"]);
     const durations: number[] = [];
@@ -193,8 +226,8 @@ describe("turns", () => {
       vi.advanceTimersByTime(200);
       if (t.state().phase !== "turn") break;
     }
-    expect(durations.slice(0, 5)).toEqual([10_000, 10_000, 9_500, 9_500, 9_000]);
-    expect(Math.min(...durations)).toBeGreaterThanOrEqual(4_000);
+    expect(durations.length).toBeGreaterThan(5);
+    expect(new Set(durations)).toEqual(new Set([10_000]));
   });
 
   it("ends the game when one player is left standing", () => {

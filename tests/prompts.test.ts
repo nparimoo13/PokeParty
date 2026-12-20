@@ -3,7 +3,10 @@ import { ALL_CATEGORY_IDS, CATEGORIES, type GenRange } from "../src/shared/categ
 import { getDataset } from "../src/engine/dataset";
 import { generatePrompt, instantiate, scoreAnswer } from "../src/engine/prompts/generate";
 import { TEMPLATES, TEMPLATE_BY_ID } from "../src/engine/prompts/templates";
+import { judgeAnswer } from "../src/engine/matcher";
 import { mulberry32 } from "../src/engine/random";
+import { effectiveness } from "../src/engine/typechart";
+import { DEFAULT_SETTINGS } from "../src/shared/protocol";
 
 const ds = getDataset();
 const RANGES: GenRange[] = [
@@ -150,5 +153,57 @@ describe("rarity scoring", () => {
     expect(scoreAnswer(fire, "pokemon:litleo", usage).points).toBeLessThan(
       scoreAnswer(fire, "pokemon:charizard", usage).points,
     );
+  });
+});
+describe("newer templates", () => {
+  const ctx = { ds, gens: RANGES[0], rng: Math.random };
+  const answers = (id: string, params: unknown = {}) => instantiate(TEMPLATE_BY_ID.get(id)!, ctx, params)!.key.answers;
+
+  it("gets the type chart right", () => {
+    expect(effectiveness("ice", ["dragon", "ground"])).toBe(4);
+    expect(effectiveness("ground", ["flying"])).toBe(0);
+    expect(effectiveness("normal", ["ghost", "poison"])).toBe(0);
+    expect(effectiveness("fire", ["grass", "steel"])).toBe(4);
+    expect(effectiveness("water", ["water", "dragon"])).toBe(0.25);
+  });
+
+  it("builds weakness and immunity answer keys from typing", () => {
+    expect(answers("quad-weak", { type: "ice" })).toContain("pokemon:garchomp");
+    expect(answers("quad-weak", { type: "ice" })).not.toContain("pokemon:charizard");
+    expect(answers("weak-to", { type: "fire" })).toContain("pokemon:venusaur");
+    expect(answers("immune-to", { type: "ground" })).toContain("pokemon:pidgeot");
+    expect(answers("immune-to", { type: "ground" })).not.toContain("pokemon:onix");
+  });
+
+  it("knows evolution stages", () => {
+    expect(answers("evo-two-stage")).toContain("pokemon:raticate");
+    expect(answers("evo-two-stage")).not.toContain("pokemon:charizard");
+    expect(answers("evo-first-of-three")).toContain("pokemon:charmander");
+    expect(answers("evo-middle")).toContain("pokemon:charmeleon");
+    for (const mon of ["dragonite", "tyranitar", "garchomp"]) expect(answers("pseudo-legendary")).toContain(`pokemon:${mon}`);
+    expect(answers("pseudo-legendary")).not.toContain("pokemon:mewtwo");
+  });
+
+  it("covers items, moves and stats", () => {
+    expect(answers("plate")).toContain("item:flame-plate");
+    expect([...answers("z-crystal")].some((id) => id.startsWith("item:firium-z"))).toBe(true);
+    expect(answers("move-negative-priority")).toContain("move:counter");
+    expect(answers("stat-pair", { a: "atk", b: "spe", n: 100 })).toContain("pokemon:garchomp");
+    expect(answers("stat-pair", { a: "atk", b: "spe", n: 100 })).not.toContain("pokemon:snorlax");
+  });
+
+  it("only enables Pokédex trivia by default", () => {
+    expect(DEFAULT_SETTINGS.categories).toContain("pokedex");
+    expect(new Set(DEFAULT_SETTINGS.categories)).toEqual(new Set(ALL_CATEGORY_IDS));
+  });
+  it("accepts berries without the word Berry", () => {
+    const berries = instantiate(TEMPLATE_BY_ID.get("berry")!, ctx, {})!;
+    const used = new Set<string>();
+    const oran = judgeAnswer(ds, berries.key, "oran", used);
+    expect(oran.status).toBe("accepted");
+    expect("entity" in oran && oran.entity.name).toBe("Oran Berry");
+    expect(judgeAnswer(ds, berries.key, "Sitrus Berry", used).status).toBe("accepted");
+    // A bare berry name can't be used to claim a non-berry answer.
+    expect(judgeAnswer(ds, instantiate(TEMPLATE_BY_ID.get("pokeball")!, ctx, {})!.key, "oran", used).status).not.toBe("accepted");
   });
 });

@@ -246,7 +246,8 @@ export class Dataset {
           id: `item:${it.slug}`,
           domain: "item",
           name: it.name,
-          aliases: [it.slug],
+          // Berries can be named without the word: "Oran" means Oran Berry.
+          aliases: it.group === "berry" && / berry$/i.test(it.name) ? [it.slug, it.name.replace(/ berry$/i, "")] : [it.slug],
           fame: itemFame(it, i, list.length),
           sprite: itemSprite(it.slug),
         });

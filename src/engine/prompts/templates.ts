@@ -3,6 +3,7 @@ import type { StatKey } from "../data-types";
 import { REGION_GEN, type LoreFileId } from "../dataset";
 import { normalize } from "../normalize";
 import {
+  EGG_GROUP_LABEL,
   STAT_KEYS,
   STAT_LABEL,
   aType,
@@ -23,6 +24,7 @@ import {
   thresholdAtRank,
   typeLabel,
 } from "./helpers";
+import { EXTRA_TEMPLATES } from "./templates-extra";
 import { defineTemplate, type PromptContext, type PromptTemplate } from "./types";
 
 const genLabel = (ctx: PromptContext, gen: number) => `Gen ${gen} (${ctx.ds.regionName(gen)})`;
@@ -562,11 +564,6 @@ const fossil = groupTemplate("fossil", "fossil", "Name a Pokémon revived from a
 // ---------------------------------------------------------------------------
 // Pokédex trivia
 
-const EGG_GROUP_LABEL: Record<string, string> = {
-  monster: "Monster", water1: "Water 1", water2: "Water 2", water3: "Water 3", bug: "Bug",
-  flying: "Flying", ground: "Field", fairy: "Fairy", plant: "Grass", humanshape: "Human-Like",
-  mineral: "Mineral", indeterminate: "Amorphous", dragon: "Dragon", "no-eggs": "Undiscovered",
-};
 
 const color = defineTemplate<{ color: string }>({
   id: "color",
@@ -764,6 +761,7 @@ export const TEMPLATES: PromptTemplate<any>[] = [
   professor, gymLeader, gymLeaderRegion, eliteFour, champion, leagueRegion, villainLeader, frontierBrain, villainTeam,
   pokeball, berry, evolutionItem, heldItem, megaStone, medicine,
   town, townRegion, region,
+  ...EXTRA_TEMPLATES,
 ];
 
 export const TEMPLATE_BY_ID = new Map(TEMPLATES.map((t) => [t.id, t]));

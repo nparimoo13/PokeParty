@@ -9,7 +9,7 @@ export type RarityTier = "common" | "uncommon" | "rare" | "ultra";
 export type AnswerDomain = "pokemon" | "move" | "ability" | "item" | "character" | "team" | "place" | "region";
 
 export type Settings = {
-  /** Starting turn length; shrinks by 0.5 s per full rotation down to MIN_TURN_SECONDS. */
+  /** Seconds per turn. It stays the same for the whole game. */
   turnSeconds: number;
   lives: number;
   categories: CategoryId[];
@@ -18,11 +18,14 @@ export type Settings = {
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 8;
-export const MIN_TURN_SECONDS = 4;
-export const TURN_SHRINK_SECONDS = 0.5;
 export const REJOIN_GRACE_MS = 60_000;
 /** A prompt is cleared (and a new one starts) once every active player has this many correct answers on it. */
 export const ANSWERS_PER_PLAYER = 4;
+/**
+ * Running out of time costs a life. The first miss on a prompt keeps it in play for another go round
+ * the table; once this many misses have piled up on one prompt, it is retired for a fresh one.
+ */
+export const MISSES_PER_PROMPT = 2;
 /**
  * Jirachi's blessing: every correct answer fills the player's blessing bar by the points it scored (so
  * rarer answers fill it faster). A full bar summons Jirachi, who grants one extra life. Answers are worth
@@ -118,6 +121,8 @@ export type RoomState = {
   wall: WallEntry[];
   /** Players who have skipped the current prompt. Skipping is only possible until someone answers it. */
   skipped: string[];
+  /** Players who have run out of time on the current prompt (it is retired at MISSES_PER_PROMPT). */
+  misses: number;
   turn: { playerId: string; endsInMs: number; durationMs: number } | null;
   /** Countdown for intro / round-over interstitials. */
   phaseEndsInMs: number | null;
@@ -130,8 +135,11 @@ export type AttemptStatus = "duplicate" | "wrong" | "unknown";
 export type GameEvent =
   | { type: "accepted"; entry: WallEntry }
   | { type: "attempt"; playerId: string; input: string; status: AttemptStatus; name: string | null }
-  /** A timeout retires the prompt, so a few of its unclaimed answers can be revealed. */
-  | { type: "timeout"; playerId: string; livesLeft: number; couldHaveSaid: string[] }
+  /**
+   * A player ran out of time and lost a life. If that was the prompt's last miss (`retired`), it is replaced
+   * and a few of its unclaimed answers are revealed; otherwise the prompt stays in play.
+   */
+  | { type: "timeout"; playerId: string; livesLeft: number; retired: boolean; couldHaveSaid: string[] }
   | { type: "eliminated"; playerId: string }
   /** The blessing bar filled: Jirachi grants this player an extra life. */
   | { type: "blessed"; playerId: string; livesNow: number }
@@ -170,7 +178,7 @@ export interface ServerToClientEvents {
 export const DEFAULT_SETTINGS: Settings = {
   turnSeconds: 10,
   lives: 3,
-  categories: ["stats", "types", "abilities", "moves", "evolution", "generations", "groups", "characters", "items", "places"],
+  categories: ["stats", "types", "abilities", "moves", "evolution", "generations", "groups", "pokedex", "characters", "items", "places"],
   gens: { min: 1, max: 9 },
 };
 
