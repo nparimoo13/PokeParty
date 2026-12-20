@@ -150,6 +150,8 @@ export type GameEvent =
   | { type: "passed"; playerId: string }
   /** Every player skipped it, so a new prompt is coming. */
   | { type: "promptSkipped" }
+  /** After a miss everyone else had their turn on the prompt, so it is retired (answers are safe to reveal). */
+  | { type: "movedOn"; couldHaveSaid: string[] }
   | { type: "typing"; playerId: string; text: string };
 
 export type Ack<T> = (res: ({ ok: true } & T) | { ok: false; error: string }) => void;

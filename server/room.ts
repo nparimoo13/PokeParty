@@ -79,6 +79,8 @@ export class Room {
   private skipped = new Set<string>();
   /** How many turns have run out of time on the current prompt. */
   private misses = 0;
+  /** After a first miss: the players who still get a turn on this prompt (the one who missed does not). */
+  private goRound: Set<string> | null = null;
   private gameAnswers: WallEntry[] = [];
   private turnPlayerId: string | null = null;
   private lastTurnPlayerId: string | null = null;
@@ -391,6 +393,7 @@ export class Room {
     this.wall = [];
     this.skipped = new Set();
     this.misses = 0;
+    this.goRound = null;
     this.phase = "intro";
     this.turnPlayerId = null;
     this.phaseEndsAt = Date.now() + introMs;
@@ -417,6 +420,16 @@ export class Room {
       this.promptSkipped();
       return;
     }
+    // Once a prompt has been missed, everyone else gets one more turn at it, but the player who missed
+    // never sees it again: when nobody is left to go, it moves on.
+    if (this.goRound) {
+      const eligible = new Set(this.eligible().map((p) => p.id));
+      for (const id of this.goRound) if (!eligible.has(id)) this.goRound.delete(id);
+      if (this.goRound.size === 0) {
+        this.goRoundDone();
+        return;
+      }
+    }
     // While a prompt is being skipped round the table, only players who haven't skipped yet get it.
     const next = this.findNextPlayer(this.wall.length === 0 && this.skipped.size > 0 ? this.skipped : undefined);
     if (!next) {
@@ -430,6 +443,7 @@ export class Room {
     this.turnEndsAt = Date.now() + this.turnDurationMs;
     this.turnPlayerId = next.id;
     this.lastTurnPlayerId = next.id;
+    this.goRound?.delete(next.id);
     this.turnSeq += 1;
     this.schedule(this.turnDurationMs + LATENCY_GRACE_MS, () => this.onTimeout());
     this.planBot(next);
@@ -460,6 +474,14 @@ export class Room {
   private promptSkipped() {
     this.turnPlayerId = null;
     this.deps.io.emit({ type: "promptSkipped" });
+    this.schedule(SKIP_BEAT_MS, () => this.startRound(ROTATE_INTRO_MS));
+    this.changed();
+  }
+
+  /** The go round after a miss is over: retire the prompt and show what could have been said. */
+  private goRoundDone() {
+    this.turnPlayerId = null;
+    this.deps.io.emit({ type: "movedOn", couldHaveSaid: this.sampleMissed(3).map((m) => m.name) });
     this.schedule(SKIP_BEAT_MS, () => this.startRound(ROTATE_INTRO_MS));
     this.changed();
   }
@@ -514,6 +536,10 @@ export class Room {
     else this.bless(p);
     this.turnPlayerId = null;
     if (this.checkGameOver()) return;
+    // The first miss opens one go round for everyone but the player who missed.
+    if (!retired && !this.goRound) {
+      this.goRound = new Set(this.eligible().filter((q) => q.id !== p.id).map((q) => q.id));
+    }
     // After the heart-break beat the game moves on: a fresh prompt if this was the last miss, otherwise
     // the next player carries on with the same one.
     this.schedule(TIMEOUT_BEAT_MS, () => (retired ? this.startRound(ROTATE_INTRO_MS) : this.nextTurn()));

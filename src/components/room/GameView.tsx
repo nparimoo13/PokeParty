@@ -84,8 +84,8 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
         setPreview(null);
         say(
           e.playerId === me
-            ? `💔 Out of time! ${e.retired ? "New prompt…" : "Same prompt, next player…"}`
-            : `💔 ${nick(e.playerId)} ran out of time. ${e.retired ? "New prompt…" : "Same prompt, next player…"}`,
+            ? `💔 Out of time! ${e.retired ? "New prompt…" : "Everyone else gets a go…"}`
+            : `💔 ${nick(e.playerId)} ran out of time. ${e.retired ? "New prompt…" : "Everyone else gets a go…"}`,
           e.couldHaveSaid.length ? `Could've said: ${e.couldHaveSaid.join(", ")}` : undefined,
         );
         break;
@@ -113,6 +113,9 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
       case "passed":
         sfx.pass();
         say(e.playerId === me ? "⏭ You skipped. Passing it on…" : `⏭ ${nick(e.playerId)} skipped`);
+        break;
+      case "movedOn":
+        say("➡ Everyone else has had a go. New prompt…", e.couldHaveSaid.length ? `Could've said: ${e.couldHaveSaid.join(", ")}` : undefined);
         break;
       case "promptSkipped":
         say("⏭ Everyone skipped. New prompt…");
@@ -202,7 +205,7 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
       </p>
       {state.misses > 0 && (
         <p className="mt-1 font-pixel text-xs font-semibold text-pink-300">
-          💔 {state.misses} miss · one more and the prompt changes
+          💔 Missed · everyone else gets a go, then it moves on
         </p>
       )}
     </section>

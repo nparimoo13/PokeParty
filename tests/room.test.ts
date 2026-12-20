@@ -167,21 +167,58 @@ describe("turns", () => {
     expect(s.turn!.playerId).toBe(order[(order.indexOf(second) + 1) % order.length]);
   });
 
-  it("gives everyone another go before a second miss retires the prompt", () => {
+  it("gives everyone else a go after a miss, then moves on without the one who missed", () => {
     const t = setup();
     const players = startGame(t);
     const prompt = t.state().prompt!.text;
-    timeOut(t); // first miss: same prompt carries on
-    expect(t.state().prompt!.text).toBe(prompt);
-    // The rest of the table answers fine; the prompt stays in play.
+    const missed = t.state().turn!.playerId;
+    timeOut(t); // first miss: the others carry on with the same prompt
+    const turnsTaken: string[] = [];
     for (let i = 0; i < players.length - 1; i++) {
+      expect(t.state().prompt!.text).toBe(prompt);
+      turnsTaken.push(t.state().turn!.playerId);
       t.room.submit(t.state().turn!.playerId, freeAnswers(t)[0]);
       vi.advanceTimersByTime(200);
     }
-    expect(t.state().prompt!.text).toBe(prompt);
-    expect(t.state().misses).toBe(1);
+    // Everyone but the player who missed had one turn; the prompt never came back to them.
+    expect(turnsTaken).not.toContain(missed);
+    expect(new Set(turnsTaken).size).toBe(players.length - 1);
+    const moved = t.eventsOf("movedOn");
+    expect(moved).toHaveLength(1);
+    expect(moved[0].couldHaveSaid.length).toBeGreaterThan(0);
+    expect(t.state().turn).toBeNull();
 
-    // A second miss, from anyone, retires it.
+    vi.advanceTimersByTime(SKIP_BEAT_MS);
+    const s = t.state();
+    expect(s.phase).toBe("intro");
+    expect(s.round).toBe(2);
+    expect(s.prompt!.text).not.toBe(prompt);
+    expect(s.misses).toBe(0);
+  });
+
+  it("in a two-player game, passes the question to the other player once and then moves on", () => {
+    const t = setup();
+    const [a, b] = startGame(t, ["A", "B"]);
+    const prompt = t.state().prompt!.text;
+    const missed = t.state().turn!.playerId;
+    const other = missed === a.id ? b.id : a.id;
+    timeOut(t);
+    expect(t.state().turn!.playerId).toBe(other);
+    expect(t.state().prompt!.text).toBe(prompt);
+    t.room.submit(other, freeAnswers(t)[0]);
+    vi.advanceTimersByTime(200);
+    // The turn does not come back to the player who missed.
+    expect(t.state().turn).toBeNull();
+    vi.advanceTimersByTime(SKIP_BEAT_MS);
+    expect(t.state().round).toBe(2);
+    expect(t.state().prompt!.text).not.toBe(prompt);
+  });
+
+  it("retires the prompt straight away when a second player misses during the go round", () => {
+    const t = setup();
+    const players = startGame(t);
+    const prompt = t.state().prompt!.text;
+    timeOut(t); // first miss
     const second = t.state().turn!.playerId;
     vi.advanceTimersByTime(turnLength(t));
     const timeout = t.eventsOf("timeout").at(-1)!;

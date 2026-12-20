@@ -101,12 +101,13 @@ claimed, never the answer list.
 - **Type ahead:** your box stays active on other players' turns, so you can have an answer ready.
   Press Enter early to queue it; it sends the instant your turn starts. Nothing is sent (or shown
   to others) before your turn, and a new prompt clears whatever you'd typed.
-- **Two misses retire a prompt:** a prompt stays up as long as players keep answering. When someone
-  runs out of time they lose a heart, but the prompt stays in play and the next player carries on, so
-  everyone gets another go round the table. When a second player (or the same one again) runs out of
-  time on that prompt, it's retired: the room is shown a few answers that were still up for grabs and
-  the next player starts a fresh one (like Puffer Party). The limit is `MISSES_PER_PROMPT` in
-  `src/shared/protocol.ts`; the answers are never revealed while a prompt is still live.
+- **A miss gives everyone else one more go:** a prompt stays up as long as players keep answering. When
+  someone runs out of time they lose a heart, the prompt stays in play, and every other player gets one
+  more turn on it. The player who missed never has to face it again. Once everyone else has had their
+  turn, the prompt moves on: the room is shown a few answers that were still up for grabs and the next
+  player starts a fresh one (like Puffer Party). If a second player misses during that go round, it
+  moves on immediately (`MISSES_PER_PROMPT` in `src/shared/protocol.ts`). Answers are never revealed
+  while a prompt is still live.
 - **Clearing a prompt:** a prompt is cleared, and a new one starts, once every active player has
   given **4 correct answers** to it (`ANSWERS_PER_PLAYER`), so nobody has to exhaust the answer bank.
   Each pedestal shows four pips that light up as that player scores. Players who are eliminated or
