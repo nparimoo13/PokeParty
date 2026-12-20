@@ -25,7 +25,7 @@ const PLACEHOLDER: Record<AnswerDomain, string> = {
   region: "Type a region…",
 };
 
-type Toast = { id: number; text: string };
+type Toast = { id: number; text: string; detail?: string; ms: number };
 
 export function GameView({ state, me, actions, onLeave }: { state: TimedState; me: string; actions: Actions; onLeave: () => void }) {
   const { turn, prompt } = state;
@@ -43,7 +43,7 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
   const seq = useRef(0);
 
   const flash = (kind: Feedback["kind"], text: string) => setFeedback({ kind, text, id: ++seq.current });
-  const say = (text: string) => setToast({ id: ++seq.current, text });
+  const say = (text: string, detail?: string) => setToast({ id: ++seq.current, text, detail, ms: detail ? 3400 : 2200 });
 
   useGameEvents((e) => {
     switch (e.type) {
@@ -74,7 +74,10 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
         sfx.lifeLost();
         setBreakingId(e.playerId);
         setPreview(null);
-        say(e.playerId === me ? "💔 Out of time!" : `💔 ${nick(e.playerId)} ran out of time`);
+        say(
+          e.playerId === me ? "💔 Out of time! New prompt…" : `💔 ${nick(e.playerId)} ran out of time. New prompt…`,
+          e.couldHaveSaid.length ? `Could've said: ${e.couldHaveSaid.join(", ")}` : undefined,
+        );
         break;
       case "eliminated":
         say(e.playerId === me ? "😵 You fainted! Keep watching…" : `😵 ${nick(e.playerId)} fainted!`);
@@ -101,7 +104,7 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2200);
+    const t = setTimeout(() => setToast(null), toast.ms);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -160,8 +163,10 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
 
       <section className="flex flex-col items-center gap-3">
         {state.phase === "intro" ? (
-          <CountdownRing remainingMs={phaseRemaining} durationMs={3000}>
-            <span className="text-xs font-bold uppercase tracking-wider text-cream/60">Get ready</span>
+          <CountdownRing remainingMs={phaseRemaining} durationMs={state.phaseDurationMs ?? 3000}>
+            <span className="text-xs font-bold uppercase tracking-wider text-cream/60">
+              {state.round > 1 ? "New prompt" : "Get ready"}
+            </span>
             <span className="font-display text-4xl font-bold">{phaseRemaining == null ? "" : Math.ceil(phaseRemaining / 1000)}</span>
           </CountdownRing>
         ) : state.phase === "roundOver" ? (
@@ -218,9 +223,10 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
       {toast && (
         <div
           key={`toast-${toast.id}`}
-          className="fixed inset-x-0 top-14 z-40 mx-auto w-fit animate-rise rounded-full bg-ink/95 px-4 py-2 text-sm font-bold shadow-xl ring-1 ring-white/15"
+          className="fixed inset-x-0 top-14 z-40 mx-auto w-fit max-w-[90vw] animate-rise rounded-2xl bg-ink/95 px-4 py-2 text-center text-sm font-bold shadow-xl ring-1 ring-white/15"
         >
           {toast.text}
+          {toast.detail && <div className="mt-0.5 text-center text-xs font-semibold text-cream/70">{toast.detail}</div>}
         </div>
       )}
     </div>

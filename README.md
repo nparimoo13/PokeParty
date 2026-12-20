@@ -98,7 +98,10 @@ claimed, never the answer list.
   per full rotation, minimum 4s), lives (default 3), categories, and a generation range.
 - **Turns:** a valid answer goes on the wall with its sprite and points. "Already said!" and
   wrong answers let you keep typing until the clock runs out. A timeout costs a heart.
-- **Rounds:** when every answer has been claimed, a new prompt comes up.
+- **Prompts rotate on a miss:** a prompt stays up as long as players keep answering. When someone
+  runs out of time, they lose a heart, the room is shown a few answers they could have said, and
+  the next player starts a fresh prompt (like Puffer Party). A prompt also rotates if every answer
+  gets claimed.
 - **Game over:** shows the winner, standings, rarest answer, and some answers nobody said.
   "Play again" returns everyone to the same lobby.
 - **Disconnects:** a disconnected player's turns are skipped. Reloading or reconnecting reclaims

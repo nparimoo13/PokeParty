@@ -3,7 +3,7 @@ import { getDataset } from "../src/engine/dataset";
 import type { Prompt } from "../src/engine/prompts/generate";
 import { mulberry32 } from "../src/engine/random";
 import type { GameEvent, RoomState } from "../src/shared/protocol";
-import { INTRO_MS, LATENCY_GRACE_MS, Room, RoomError, TIMEOUT_BEAT_MS } from "../server/room";
+import { INTRO_MS, LATENCY_GRACE_MS, ROTATE_INTRO_MS, Room, RoomError, TIMEOUT_BEAT_MS } from "../server/room";
 
 const ds = getDataset();
 
@@ -42,6 +42,13 @@ function startGame(t: ReturnType<typeof setup>, names = ["Ash", "Misty", "Brock"
 }
 
 const turnLength = (t: ReturnType<typeof setup>) => t.state().turn!.durationMs + LATENCY_GRACE_MS;
+
+/** Let the current turn time out and run through the beat and the next prompt's intro. */
+function timeOut(t: ReturnType<typeof setup>) {
+  vi.advanceTimersByTime(turnLength(t));
+  vi.advanceTimersByTime(TIMEOUT_BEAT_MS);
+  if (t.state().phase === "intro") vi.advanceTimersByTime(ROTATE_INTRO_MS);
+}
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -132,15 +139,47 @@ describe("turns", () => {
     expect(t.state().turn!.playerId).not.toBe(second);
   });
 
-  it("takes a life when the timer runs out", () => {
+  it("takes a life when the timer runs out, then rotates to a fresh prompt", () => {
+    const t = setup();
+    const players = startGame(t);
+    const first = t.state().turn!.playerId;
+    const firstPrompt = t.state().prompt!.text;
+    t.room.submit(first, freeAnswers(t)[0]);
+    const second = t.state().turn!.playerId;
+    vi.advanceTimersByTime(turnLength(t));
+
+    const [timeout] = t.eventsOf("timeout");
+    expect(timeout).toMatchObject({ type: "timeout", playerId: second, livesLeft: 2 });
+    // The retired prompt's answers are revealed: real, unclaimed answers to that prompt.
+    expect(timeout.couldHaveSaid.length).toBeGreaterThan(0);
+    expect(timeout.couldHaveSaid.every((n) => freeAnswers(t).includes(n))).toBe(true);
+    expect(t.state().turn).toBeNull();
+
+    vi.advanceTimersByTime(TIMEOUT_BEAT_MS);
+    const s = t.state();
+    expect(s.phase).toBe("intro");
+    expect(s.round).toBe(2);
+    expect(s.prompt!.text).not.toBe(firstPrompt);
+    expect(s.wall).toHaveLength(0);
+    expect(s.phaseDurationMs).toBe(ROTATE_INTRO_MS);
+
+    // The player after the one who timed out opens the new prompt.
+    vi.advanceTimersByTime(ROTATE_INTRO_MS);
+    const order = players.map((p) => p.id);
+    expect(t.state().turn!.playerId).toBe(order[(order.indexOf(second) + 1) % order.length]);
+  });
+
+  it("keeps the same prompt while answers keep coming", () => {
     const t = setup();
     startGame(t);
-    const first = t.state().turn!.playerId;
-    vi.advanceTimersByTime(turnLength(t));
-    expect(t.eventsOf("timeout")).toEqual([{ type: "timeout", playerId: first, livesLeft: 2 }]);
-    expect(t.state().turn).toBeNull();
-    vi.advanceTimersByTime(TIMEOUT_BEAT_MS);
-    expect(t.state().turn!.playerId).not.toBe(first);
+    const prompt = t.state().prompt!.text;
+    for (let i = 0; i < 4; i++) {
+      t.room.submit(t.state().turn!.playerId, freeAnswers(t)[0]);
+      vi.advanceTimersByTime(200);
+    }
+    expect(t.state().prompt!.text).toBe(prompt);
+    expect(t.state().round).toBe(1);
+    expect(t.state().wall).toHaveLength(4);
   });
 
   it("shrinks the timer by 0.5 s per full rotation, down to 4 s", () => {
@@ -161,10 +200,7 @@ describe("turns", () => {
     const t = setup();
     const [ash] = startGame(t, ["Ash", "Misty"]);
     t.room.updateSettings(ash.id, { lives: 1 }); // ignored mid-game
-    for (let i = 0; i < 10 && t.state().phase !== "gameOver"; i++) {
-      vi.advanceTimersByTime(turnLength(t));
-      vi.advanceTimersByTime(TIMEOUT_BEAT_MS);
-    }
+    for (let i = 0; i < 10 && t.state().phase !== "gameOver"; i++) timeOut(t);
     const s = t.state();
     expect(s.phase).toBe("gameOver");
     expect(t.eventsOf("eliminated")).toHaveLength(1);
@@ -257,10 +293,7 @@ describe("play again", () => {
   it("returns everyone to the lobby with fresh stats", () => {
     const t = setup();
     const [ash] = startGame(t, ["Ash", "Misty"]);
-    for (let i = 0; i < 20 && t.state().phase !== "gameOver"; i++) {
-      vi.advanceTimersByTime(turnLength(t));
-      vi.advanceTimersByTime(TIMEOUT_BEAT_MS);
-    }
+    for (let i = 0; i < 20 && t.state().phase !== "gameOver"; i++) timeOut(t);
     expect(t.state().phase).toBe("gameOver");
     t.room.playAgain(ash.id);
     const s = t.state();

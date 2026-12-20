@@ -105,6 +105,7 @@ export type RoomState = {
   turn: { playerId: string; endsInMs: number; durationMs: number } | null;
   /** Countdown for intro / round-over interstitials. */
   phaseEndsInMs: number | null;
+  phaseDurationMs: number | null;
   results: GameResults | null;
 };
 
@@ -113,7 +114,8 @@ export type AttemptStatus = "duplicate" | "wrong" | "unknown";
 export type GameEvent =
   | { type: "accepted"; entry: WallEntry }
   | { type: "attempt"; playerId: string; input: string; status: AttemptStatus; name: string | null }
-  | { type: "timeout"; playerId: string; livesLeft: number }
+  /** A timeout retires the prompt, so a few of its unclaimed answers can be revealed. */
+  | { type: "timeout"; playerId: string; livesLeft: number; couldHaveSaid: string[] }
   | { type: "eliminated"; playerId: string }
   | { type: "skipped"; playerId: string }
   | { type: "exhausted" }

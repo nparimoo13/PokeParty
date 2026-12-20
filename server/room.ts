@@ -25,6 +25,8 @@ import { BOT_NAMES, planTurn } from "./bots";
 import type { UsageStore } from "./usage";
 
 export const INTRO_MS = 3000;
+/** Shorter "get ready" when a timeout rotates in a fresh prompt mid-game. */
+export const ROTATE_INTRO_MS = 2000;
 export const ROUND_OVER_MS = 3500;
 /** Pause after a timeout so everyone sees the heart break before the next turn. */
 export const TIMEOUT_BEAT_MS = 1200;
@@ -73,6 +75,7 @@ export class Room {
   private turnEndsAt = 0;
   private turnDurationMs = 0;
   private phaseEndsAt: number | null = null;
+  private phaseDurationMs: number | null = null;
   private turnsTaken = 0;
   private seq = 0;
   private eliminations = 0;
@@ -344,7 +347,7 @@ export class Room {
 
   // --- Flow -----------------------------------------------------------------
 
-  private startRound() {
+  private startRound(introMs = INTRO_MS) {
     const ds = this.deps.ds;
     const rng = this.deps.rng ?? Math.random;
     const avoid = new Set(this.recentPrompts);
@@ -362,10 +365,12 @@ export class Room {
     this.wall = [];
     this.phase = "intro";
     this.turnPlayerId = null;
-    this.phaseEndsAt = Date.now() + INTRO_MS;
-    this.schedule(INTRO_MS, () => {
+    this.phaseEndsAt = Date.now() + introMs;
+    this.phaseDurationMs = introMs;
+    this.schedule(introMs, () => {
       this.phase = "turn";
       this.phaseEndsAt = null;
+      this.phaseDurationMs = null;
       this.nextTurn();
     });
     this.changed();
@@ -428,21 +433,25 @@ export class Room {
     if (!p || this.phase !== "turn") return;
     this.turnsTaken += 1;
     p.lives = Math.max(0, p.lives - 1);
-    this.deps.io.emit({ type: "timeout", playerId: p.id, livesLeft: p.lives });
+    // The prompt is retired below, so its answers are safe to reveal now.
+    const couldHaveSaid = this.sampleMissed(3).map((m) => m.name);
+    this.deps.io.emit({ type: "timeout", playerId: p.id, livesLeft: p.lives, couldHaveSaid });
     if (p.lives === 0) this.eliminate(p);
     this.turnPlayerId = null;
     if (this.checkGameOver()) return;
-    this.schedule(TIMEOUT_BEAT_MS, () => this.nextTurn());
+    // A lost life retires the prompt: after the heart-break beat, the next player starts a fresh one.
+    this.schedule(TIMEOUT_BEAT_MS, () => this.startRound(ROTATE_INTRO_MS));
     this.changed();
   }
 
   private roundOver() {
     this.phase = "roundOver";
     this.phaseEndsAt = Date.now() + ROUND_OVER_MS;
+    this.phaseDurationMs = ROUND_OVER_MS;
     this.deps.io.emit({ type: "exhausted" });
     this.schedule(ROUND_OVER_MS, () => {
       this.phaseEndsAt = null;
-      this.startRound();
+      this.startRound(ROTATE_INTRO_MS);
     });
     this.changed();
   }
@@ -468,6 +477,7 @@ export class Room {
     this.phase = "gameOver";
     this.turnPlayerId = null;
     this.phaseEndsAt = null;
+    this.phaseDurationMs = null;
 
     const ranked = [...this.players].sort((a, b) => {
       if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
@@ -606,6 +616,7 @@ export class Room {
         ? { playerId: this.turnPlayerId, endsInMs: Math.max(0, this.turnEndsAt - now), durationMs: this.turnDurationMs }
         : null,
       phaseEndsInMs: this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - now) : null,
+      phaseDurationMs: this.phaseEndsAt ? this.phaseDurationMs : null,
       results: this.results,
     };
   }
