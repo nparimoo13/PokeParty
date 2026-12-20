@@ -43,6 +43,12 @@ const http = createServer((req, res) => {
 
 const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(http, {
   cors: { origin: origins?.length ? origins : true },
+  // CORS only covers HTTP long-polling; browsers don't apply it to WebSocket upgrades,
+  // so check the Origin header ourselves. Requests without one aren't from a browser page.
+  allowRequest: (req, done) => {
+    const origin = req.headers.origin;
+    done(null, !origins?.length || !origin || origins.includes(origin));
+  },
 });
 
 const manager = new RoomManager(
