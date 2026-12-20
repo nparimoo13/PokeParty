@@ -34,7 +34,7 @@ export function useMuted() {
   );
 }
 
-type Note = { f: number; at: number; dur: number; type?: OscillatorType; gain?: number };
+type Note = { f: number; at: number; dur: number; type?: OscillatorType; gain?: number; to?: number };
 
 function play(notes: Note[]) {
   if (typeof window === "undefined" || isMuted()) return;
@@ -46,8 +46,10 @@ function play(notes: Note[]) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = n.type ?? "triangle";
-      osc.frequency.value = n.f;
       const start = now + n.at;
+      osc.frequency.setValueAtTime(n.f, start);
+      // Optional glide, for laser-style sweeps.
+      if (n.to) osc.frequency.exponentialRampToValueAtTime(n.to, start + n.dur);
       g.gain.setValueAtTime(0.0001, start);
       g.gain.exponentialRampToValueAtTime(n.gain ?? 0.18, start + 0.01);
       g.gain.exponentialRampToValueAtTime(0.0001, start + n.dur);
@@ -77,6 +79,13 @@ export const sfx = {
       { f: 440, at: 0, dur: 0.15, type: "sawtooth", gain: 0.08 },
       { f: 330, at: 0.14, dur: 0.15, type: "sawtooth", gain: 0.08 },
       { f: 220, at: 0.28, dur: 0.3, type: "sawtooth", gain: 0.08 },
+    ]),
+  /** Hyper Beam: a bright zap that sweeps down into a low thud. */
+  hyperBeam: () =>
+    play([
+      { f: 1600, to: 120, at: 0, dur: 0.55, type: "sawtooth", gain: 0.1 },
+      { f: 900, to: 60, at: 0.02, dur: 0.6, type: "square", gain: 0.05 },
+      { f: 90, to: 40, at: 0.2, dur: 0.5, type: "sine", gain: 0.22 },
     ]),
   win: () =>
     play([523, 659, 784, 1047].map((f, i) => ({ f, at: i * 0.12, dur: i === 3 ? 0.5 : 0.14 }))),

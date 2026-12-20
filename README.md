@@ -98,10 +98,18 @@ claimed, never the answer list.
   per full rotation, minimum 4s), lives (default 3), categories, and a generation range.
 - **Turns:** a valid answer goes on the wall with its sprite and points. "Already said!" and
   wrong answers let you keep typing until the clock runs out. A timeout costs a heart.
+- **Type ahead:** your box stays active on other players' turns, so you can have an answer ready.
+  Press Enter early to queue it; it sends the instant your turn starts. Nothing is sent (or shown
+  to others) before your turn, and a new prompt clears whatever you'd typed.
 - **Prompts rotate on a miss:** a prompt stays up as long as players keep answering. When someone
   runs out of time, they lose a heart, the room is shown a few answers they could have said, and
   the next player starts a fresh prompt (like Puffer Party). A prompt also rotates if every answer
   gets claimed.
+- **The Magikarp arena:** players stand on pedestals around a Magikarp (you're always at the
+  bottom). It locks onto whoever's turn it is, charging up as their timer drains, and when time runs
+  out it fires **Hyper Beam** at them, which is the heart they lose. It's all client-side visuals
+  driven by the server's turn timer and `timeout` event (`src/components/arena/`); sprites are the
+  animated Gen 5 GIFs from the PokéAPI sprites repo.
 - **Game over:** shows the winner, standings, rarest answer, and some answers nobody said.
   "Play again" returns everyone to the same lobby.
 - **Disconnects:** a disconnected player's turns are skipped. Reloading or reconnecting reclaims

@@ -3,6 +3,7 @@
 @theme inline {
   --font-sans: var(--font-nunito), system-ui, sans-serif;
   --font-display: var(--font-fredoka), var(--font-nunito), system-ui, sans-serif;
+  --font-pixel: var(--font-pixelify), ui-monospace, monospace;
 
   --color-ink: #1d1b3a;
   --color-cream: #fff8ec;
@@ -21,6 +22,100 @@
   --animate-heartbreak: heartbreak 0.8s ease-out both;
   --animate-float: float 3s ease-in-out infinite;
   --animate-rise: rise 0.45s ease-out both;
+
+  /* Arena */
+  --animate-bob: bob 2.6s ease-in-out infinite;
+  --animate-bubble: bubble 8s linear infinite;
+  --animate-spin-slow: spin 50s linear infinite;
+  --animate-spin-slower: spin 80s linear infinite reverse;
+  --animate-dash: dash 0.5s linear infinite;
+  --animate-hit: hit 0.8s ease-out both;
+  --animate-arena-shake: arena-shake 0.55s ease-out both;
+  --animate-flash: flash 0.55s ease-out both;
+  --animate-jitter: jitter 0.1s linear infinite;
+  --animate-beam: beam 0.95s ease-out both;
+  --animate-muzzle: muzzle 0.7s ease-out both;
+  --animate-target: target-pulse 0.7s ease-in-out infinite;
+  --animate-shimmer: shimmer 4s ease-in-out infinite;
+  --animate-ko: ko 0.9s ease-in forwards;
+}
+
+@keyframes bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5%); }
+}
+
+@keyframes bubble {
+  0% { transform: translateY(0) scale(0.8); opacity: 0; }
+  12% { opacity: 0.55; }
+  100% { transform: translateY(-380px) scale(1.15); opacity: 0; }
+}
+
+@keyframes dash {
+  to { stroke-dashoffset: -5; }
+}
+
+/* Struck by Hyper Beam: white-hot flash, then a few hard shakes. */
+@keyframes hit {
+  0% { filter: brightness(4) saturate(0); transform: translate(0, 0) scale(1.08); }
+  14% { transform: translate(-7px, 2px); }
+  28% { filter: brightness(1.6) saturate(0.4); transform: translate(7px, -2px); }
+  42% { transform: translate(-5px, 1px); }
+  58% { transform: translate(4px, 0); }
+  75% { transform: translate(-2px, 0); }
+  100% { filter: none; transform: translate(0, 0) scale(1); }
+}
+
+@keyframes arena-shake {
+  0% { transform: translate(0, 0); }
+  10% { transform: translate(-6px, 3px); }
+  22% { transform: translate(6px, -3px); }
+  36% { transform: translate(-4px, 2px); }
+  52% { transform: translate(3px, -1px); }
+  70% { transform: translate(-1px, 1px); }
+  100% { transform: translate(0, 0); }
+}
+
+@keyframes flash {
+  0% { opacity: 0; }
+  8% { opacity: 0.9; }
+  100% { opacity: 0; }
+}
+
+@keyframes jitter {
+  0% { transform: translate(0, 0); }
+  25% { transform: translate(1.5px, -1px); }
+  50% { transform: translate(-1.5px, 1px); }
+  75% { transform: translate(1px, 1.5px); }
+  100% { transform: translate(0, 0); }
+}
+
+/* The beam is drawn with a dash offset: it shoots out from the Magikarp, holds, then fades. */
+@keyframes beam {
+  0% { stroke-dashoffset: 1; opacity: 1; }
+  22% { stroke-dashoffset: 0; opacity: 1; }
+  65% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+
+@keyframes muzzle {
+  0% { transform: scale(0.2); opacity: 1; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
+
+@keyframes target-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.85; }
+  50% { transform: scale(1.07); opacity: 1; }
+}
+
+@keyframes shimmer {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes ko {
+  0% { transform: rotate(0) translateY(0); filter: brightness(2.5) grayscale(0); }
+  100% { transform: rotate(84deg) translateY(14%); filter: brightness(0.7) grayscale(1); opacity: 0.55; }
 }
 
 @keyframes shake {

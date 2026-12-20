@@ -1,9 +1,11 @@
 import type { Metadata, Viewport } from "next";
-import { Fredoka, Nunito } from "next/font/google";
+import { Fredoka, Nunito, Pixelify_Sans } from "next/font/google";
 import "./globals.css";
 
 const display = Fredoka({ variable: "--font-fredoka", subsets: ["latin"], weight: ["500", "600", "700"] });
 const body = Nunito({ variable: "--font-nunito", subsets: ["latin"] });
+// Chunky pixel type for the arena, to match the pixel-art sprites.
+const pixel = Pixelify_Sans({ variable: "--font-pixelify", subsets: ["latin"], weight: ["400", "500", "600", "700"] });
 
 export const metadata: Metadata = {
   title: "PokéParty: Pokémon trivia with friends",
@@ -19,7 +21,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${display.variable} ${body.variable} h-full antialiased`}>
+    <html lang="en" className={`${display.variable} ${body.variable} ${pixel.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col font-sans">
         <main className="mx-auto flex w-full max-w-xl flex-1 flex-col px-4 pb-4 pt-4 sm:pt-8">{children}</main>
         <footer className="mx-auto w-full max-w-xl px-4 pb-5 text-center text-[11px] leading-relaxed text-cream/45">
