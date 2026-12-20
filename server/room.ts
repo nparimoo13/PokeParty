@@ -1,0 +1,612 @@
+import { randomBytes } from "node:crypto";
+import type { Dataset, Entity } from "../src/engine/dataset";
+import { judgeAnswer } from "../src/engine/matcher";
+import { generatePrompt, scoreAnswer, type Prompt } from "../src/engine/prompts/generate";
+import { ALL_CATEGORY_IDS, MAX_GEN, MIN_GEN, type CategoryId } from "../src/shared/categories";
+import {
+  DEFAULT_SETTINGS,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  MIN_TURN_SECONDS,
+  REJOIN_GRACE_MS,
+  SETTING_LIMITS,
+  TURN_SHRINK_SECONDS,
+  sanitizeNickname,
+  type BotKind,
+  type GameEvent,
+  type GameResults,
+  type Phase,
+  type PublicPlayer,
+  type RoomState,
+  type Settings,
+  type WallEntry,
+} from "../src/shared/protocol";
+import { BOT_NAMES, planTurn } from "./bots";
+import type { UsageStore } from "./usage";
+
+export const INTRO_MS = 3000;
+export const ROUND_OVER_MS = 3500;
+/** Pause after a timeout so everyone sees the heart break before the next turn. */
+export const TIMEOUT_BEAT_MS = 1200;
+/** Extra time the server allows past the displayed deadline to absorb network latency. */
+export const LATENCY_GRACE_MS = 300;
+const MIN_SUBMIT_INTERVAL_MS = 120;
+const RECENT_PROMPTS = 40;
+
+export interface RoomIO {
+  broadcastState(room: Room): void;
+  emit(event: GameEvent, toPlayerId?: string): void;
+}
+
+export class RoomError extends Error {}
+
+type Player = PublicPlayer & {
+  token: string;
+  disconnectedAt: number | null;
+  graceTimer: ReturnType<typeof setTimeout> | null;
+  eliminatedOrder: number | null;
+  best: WallEntry | null;
+  lastSubmitAt: number;
+  /** Left mid-game (or the rejoin window ran out): kept for standings, can't rejoin. */
+  left: boolean;
+};
+
+type Deps = { ds: Dataset; io: RoomIO; usage?: UsageStore; rng?: () => number };
+
+const clamp = (n: unknown, lo: number, hi: number, fallback: number) =>
+  typeof n === "number" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : fallback;
+
+export class Room {
+  readonly players: Player[] = [];
+  hostId = "";
+  phase: Phase = "lobby";
+  settings: Settings = structuredClone(DEFAULT_SETTINGS);
+  round = 0;
+  lastActivity = Date.now();
+
+  private prompt: Prompt | null = null;
+  private used = new Set<string>();
+  private wall: WallEntry[] = [];
+  private gameAnswers: WallEntry[] = [];
+  private turnPlayerId: string | null = null;
+  private lastTurnPlayerId: string | null = null;
+  private turnEndsAt = 0;
+  private turnDurationMs = 0;
+  private phaseEndsAt: number | null = null;
+  private turnsTaken = 0;
+  private seq = 0;
+  private eliminations = 0;
+  private recentPrompts: string[] = [];
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private results: GameResults | null = null;
+  /** Bumped for every turn so a bot's queued steps can tell they've gone stale. */
+  private turnSeq = 0;
+  private botTimers: ReturnType<typeof setTimeout>[] = [];
+
+  constructor(
+    readonly code: string,
+    private deps: Deps,
+  ) {}
+
+  // --- Membership ---------------------------------------------------------
+
+  /**
+   * Join or rejoin. A matching token always reattaches; otherwise a disconnected player
+   * with the same nickname can reclaim their seat during the grace period.
+   */
+  join(rawNickname: string, token?: string): Player {
+    const nickname = sanitizeNickname(rawNickname);
+    let player = token ? this.players.find((p) => p.token === token && !p.left) : undefined;
+    if (!player) {
+      if (!nickname) throw new RoomError("Pick a nickname first.");
+      const same = this.players.find((p) => !p.left && p.nickname.toLowerCase() === nickname.toLowerCase());
+      if (same?.connected) throw new RoomError("That nickname is taken in this room.");
+      player = same;
+    }
+    if (player) {
+      this.markConnected(player);
+      return player;
+    }
+    if (this.phase !== "lobby") throw new RoomError("A game is already running. Wait for the next one!");
+    if (this.players.length >= MAX_PLAYERS) throw new RoomError(`This room is full (${MAX_PLAYERS} players).`);
+
+    player = {
+      id: randomBytes(6).toString("hex"),
+      token: randomBytes(16).toString("hex"),
+      nickname,
+      bot: null,
+      connected: true,
+      lives: this.settings.lives,
+      points: 0,
+      answers: 0,
+      eliminated: false,
+      disconnectedAt: null,
+      graceTimer: null,
+      eliminatedOrder: null,
+      best: null,
+      lastSubmitAt: 0,
+      left: false,
+    };
+    this.players.push(player);
+    if (!this.hostId) this.hostId = player.id;
+    this.changed();
+    return player;
+  }
+
+  disconnect(playerId: string) {
+    const p = this.player(playerId);
+    if (!p || !p.connected) return;
+    p.connected = false;
+    p.disconnectedAt = Date.now();
+    p.graceTimer = setTimeout(() => this.remove(p.id), REJOIN_GRACE_MS);
+    if (this.hostId === p.id) this.reassignHost();
+    if (this.phase === "turn" && this.turnPlayerId === p.id) {
+      this.deps.io.emit({ type: "skipped", playerId: p.id });
+      this.turnPlayerId = null;
+      this.nextTurn();
+      return;
+    }
+    this.changed();
+  }
+
+  /** Leave for good (explicit leave, or the rejoin window ran out). */
+  remove(playerId: string) {
+    const idx = this.players.findIndex((p) => p.id === playerId);
+    if (idx < 0) return;
+    const p = this.players[idx];
+    if (p.graceTimer) clearTimeout(p.graceTimer);
+    p.graceTimer = null;
+    p.connected = false;
+
+    if (this.phase === "lobby" || this.phase === "gameOver") {
+      this.players.splice(idx, 1);
+    } else {
+      p.left = true;
+      if (!p.eliminated) {
+        p.lives = 0;
+        this.eliminate(p);
+      }
+    }
+    if (this.hostId === p.id) this.reassignHost();
+
+    if (this.phase !== "lobby" && this.phase !== "gameOver") {
+      if (this.turnPlayerId === p.id) {
+        this.turnPlayerId = null;
+        this.nextTurn();
+        return;
+      }
+      if (this.checkGameOver()) return;
+    }
+    this.changed();
+  }
+
+  /** Bots don't count: a room with only bots in it is an abandoned room. */
+  isEmpty() {
+    return !this.players.some((p) => !p.bot);
+  }
+
+  /** Everyone who can take a turn right now, bots included. */
+  connectedCount() {
+    return this.players.filter((p) => p.connected).length;
+  }
+
+  /** Real people currently connected. */
+  humansConnected() {
+    return this.players.filter((p) => p.connected && !p.bot).length;
+  }
+
+  // --- Host actions ---------------------------------------------------------
+
+  /** Seat a server-run test player. Lobby only. */
+  addBot(by: string, kind: BotKind) {
+    if (by !== this.hostId) throw new RoomError("Only the host can add bots.");
+    if (this.phase !== "lobby") throw new RoomError("Bots can only join in the lobby.");
+    if (this.players.length >= MAX_PLAYERS) throw new RoomError(`This room is full (${MAX_PLAYERS} players).`);
+    const taken = new Set(this.players.map((p) => p.nickname.toLowerCase()));
+    const nickname =
+      BOT_NAMES.find((n) => !taken.has(n.toLowerCase())) ??
+      Array.from({ length: MAX_PLAYERS + 1 }, (_, i) => `Bot ${i + 1}`).find((n) => !taken.has(n.toLowerCase()))!;
+    this.players.push({
+      id: randomBytes(6).toString("hex"),
+      token: randomBytes(16).toString("hex"),
+      nickname,
+      bot: kind,
+      connected: true,
+      lives: this.settings.lives,
+      points: 0,
+      answers: 0,
+      eliminated: false,
+      disconnectedAt: null,
+      graceTimer: null,
+      eliminatedOrder: null,
+      best: null,
+      lastSubmitAt: 0,
+      left: false,
+    });
+    this.changed();
+  }
+
+  removeBot(by: string, botId: string) {
+    if (by !== this.hostId || this.phase !== "lobby") return;
+    const idx = this.players.findIndex((p) => p.id === botId && p.bot);
+    if (idx < 0) return;
+    this.players.splice(idx, 1);
+    this.changed();
+  }
+
+  updateSettings(by: string, patch: Partial<Settings>) {
+    if (by !== this.hostId || this.phase !== "lobby") return;
+    const s = this.settings;
+    if (patch.turnSeconds !== undefined) {
+      s.turnSeconds = clamp(patch.turnSeconds, SETTING_LIMITS.turnSeconds.min, SETTING_LIMITS.turnSeconds.max, s.turnSeconds);
+    }
+    if (patch.lives !== undefined) {
+      s.lives = clamp(patch.lives, SETTING_LIMITS.lives.min, SETTING_LIMITS.lives.max, s.lives);
+      for (const p of this.players) p.lives = s.lives;
+    }
+    if (Array.isArray(patch.categories)) {
+      const valid = patch.categories.filter((c): c is CategoryId => ALL_CATEGORY_IDS.includes(c as CategoryId));
+      if (valid.length) s.categories = [...new Set(valid)];
+    }
+    if (patch.gens && typeof patch.gens === "object") {
+      const min = clamp(patch.gens.min, MIN_GEN, MAX_GEN, s.gens.min);
+      const max = clamp(patch.gens.max, MIN_GEN, MAX_GEN, s.gens.max);
+      s.gens = { min: Math.min(min, max), max: Math.max(min, max) };
+    }
+    this.changed();
+  }
+
+  start(by: string) {
+    if (by !== this.hostId) throw new RoomError("Only the host can start the game.");
+    if (this.phase !== "lobby") throw new RoomError("The game has already started.");
+    if (this.connectedCount() < MIN_PLAYERS) throw new RoomError(`Need at least ${MIN_PLAYERS} players to start.`);
+    for (const p of this.players) {
+      Object.assign(p, { lives: this.settings.lives, points: 0, answers: 0, eliminated: false, eliminatedOrder: null, best: null });
+    }
+    this.turnsTaken = 0;
+    this.round = 0;
+    this.eliminations = 0;
+    this.gameAnswers = [];
+    this.results = null;
+    const rng = this.deps.rng ?? Math.random;
+    this.lastTurnPlayerId = this.players[Math.floor(rng() * this.players.length)]?.id ?? null;
+    this.startRound();
+  }
+
+  playAgain(by: string) {
+    if (by !== this.hostId || this.phase !== "gameOver") return;
+    for (const p of [...this.players]) if (!p.connected) this.remove(p.id);
+    for (const p of this.players) {
+      Object.assign(p, { lives: this.settings.lives, points: 0, answers: 0, eliminated: false, eliminatedOrder: null, best: null });
+    }
+    this.phase = "lobby";
+    this.prompt = null;
+    this.wall = [];
+    this.used.clear();
+    this.results = null;
+    this.round = 0;
+    this.changed();
+  }
+
+  // --- Player actions -------------------------------------------------------
+
+  submit(playerId: string, text: string) {
+    const p = this.player(playerId);
+    if (!p || this.phase !== "turn" || this.turnPlayerId !== playerId || !this.prompt) return;
+    if (typeof text !== "string") return;
+    const now = Date.now();
+    if (now - p.lastSubmitAt < MIN_SUBMIT_INTERVAL_MS) return;
+    if (now > this.turnEndsAt + LATENCY_GRACE_MS) return;
+    p.lastSubmitAt = now;
+
+    const verdict = judgeAnswer(this.deps.ds, this.prompt.key, text, this.used);
+    if (verdict.status !== "accepted") {
+      this.deps.io.emit({
+        type: "attempt",
+        playerId,
+        input: verdict.input.slice(0, 40),
+        status: verdict.status,
+        name: "entity" in verdict ? verdict.entity.name : null,
+      });
+      return;
+    }
+
+    const entity = verdict.entity;
+    const score = scoreAnswer(this.prompt, entity.id, this.deps.usage?.lookup);
+    this.deps.usage?.record(entity.id);
+    this.used.add(entity.id);
+    const entry: WallEntry = {
+      seq: ++this.seq,
+      playerId,
+      name: entity.name,
+      sprite: entity.sprite,
+      domain: entity.domain,
+      points: score.points,
+      tier: score.tier,
+    };
+    this.wall.push(entry);
+    this.gameAnswers.push(entry);
+    p.points += entry.points;
+    p.answers += 1;
+    if (!p.best || entry.points > p.best.points) p.best = entry;
+    this.deps.io.emit({ type: "accepted", entry });
+
+    this.turnsTaken += 1;
+    this.turnPlayerId = null;
+    if (this.used.size >= this.prompt.key.answers.size) this.roundOver();
+    else this.nextTurn();
+  }
+
+  typing(playerId: string, text: string) {
+    if (this.phase !== "turn" || this.turnPlayerId !== playerId || typeof text !== "string") return;
+    this.deps.io.emit({ type: "typing", playerId, text: text.slice(0, 40) });
+  }
+
+  // --- Flow -----------------------------------------------------------------
+
+  private startRound() {
+    const ds = this.deps.ds;
+    const rng = this.deps.rng ?? Math.random;
+    const avoid = new Set(this.recentPrompts);
+    const prompt =
+      generatePrompt(ds, { categories: this.settings.categories, gens: this.settings.gens, rng, avoid }) ??
+      generatePrompt(ds, { gens: this.settings.gens, rng, avoid });
+    if (!prompt) {
+      this.endGame();
+      return;
+    }
+    this.prompt = prompt;
+    this.recentPrompts = [...this.recentPrompts, prompt.text].slice(-RECENT_PROMPTS);
+    this.round += 1;
+    this.used = new Set();
+    this.wall = [];
+    this.phase = "intro";
+    this.turnPlayerId = null;
+    this.phaseEndsAt = Date.now() + INTRO_MS;
+    this.schedule(INTRO_MS, () => {
+      this.phase = "turn";
+      this.phaseEndsAt = null;
+      this.nextTurn();
+    });
+    this.changed();
+  }
+
+  private nextTurn() {
+    this.clearTimer();
+    this.clearBots();
+    if (this.checkGameOver()) return;
+    const next = this.findNextPlayer();
+    if (!next) {
+      // Everyone still alive is disconnected: wait for someone to come back.
+      this.turnPlayerId = null;
+      this.changed();
+      return;
+    }
+    const alive = this.players.filter((p) => !p.eliminated).length;
+    const rotations = Math.floor(this.turnsTaken / Math.max(1, alive));
+    const floor = Math.min(MIN_TURN_SECONDS, this.settings.turnSeconds);
+    const seconds = Math.max(floor, this.settings.turnSeconds - TURN_SHRINK_SECONDS * rotations);
+    this.turnDurationMs = Math.round(seconds * 1000);
+    this.turnEndsAt = Date.now() + this.turnDurationMs;
+    this.turnPlayerId = next.id;
+    this.lastTurnPlayerId = next.id;
+    this.turnSeq += 1;
+    this.schedule(this.turnDurationMs + LATENCY_GRACE_MS, () => this.onTimeout());
+    this.planBot(next);
+    this.changed();
+  }
+
+  /** Queue a bot's typing and answers for the turn that just started. */
+  private planBot(p: Player) {
+    if (!p.bot || !this.prompt) return;
+    const seq = this.turnSeq;
+    const steps = planTurn(p.bot, {
+      ds: this.deps.ds,
+      prompt: this.prompt,
+      used: this.used,
+      turnMs: this.turnDurationMs,
+      rng: this.deps.rng ?? Math.random,
+    });
+    for (const step of steps) {
+      this.botTimers.push(
+        setTimeout(() => {
+          if (this.turnSeq !== seq || this.turnPlayerId !== p.id) return;
+          if (step.submit) this.submit(p.id, step.text);
+          else this.typing(p.id, step.text);
+        }, step.at),
+      );
+    }
+  }
+
+  private clearBots() {
+    for (const t of this.botTimers) clearTimeout(t);
+    this.botTimers = [];
+  }
+
+  private onTimeout() {
+    const p = this.turnPlayerId ? this.player(this.turnPlayerId) : undefined;
+    if (!p || this.phase !== "turn") return;
+    this.turnsTaken += 1;
+    p.lives = Math.max(0, p.lives - 1);
+    this.deps.io.emit({ type: "timeout", playerId: p.id, livesLeft: p.lives });
+    if (p.lives === 0) this.eliminate(p);
+    this.turnPlayerId = null;
+    if (this.checkGameOver()) return;
+    this.schedule(TIMEOUT_BEAT_MS, () => this.nextTurn());
+    this.changed();
+  }
+
+  private roundOver() {
+    this.phase = "roundOver";
+    this.phaseEndsAt = Date.now() + ROUND_OVER_MS;
+    this.deps.io.emit({ type: "exhausted" });
+    this.schedule(ROUND_OVER_MS, () => {
+      this.phaseEndsAt = null;
+      this.startRound();
+    });
+    this.changed();
+  }
+
+  private eliminate(p: Player) {
+    if (p.eliminated) return;
+    p.eliminated = true;
+    p.eliminatedOrder = ++this.eliminations;
+    this.deps.io.emit({ type: "eliminated", playerId: p.id });
+  }
+
+  private checkGameOver(): boolean {
+    if (this.phase === "lobby" || this.phase === "gameOver") return false;
+    const alive = this.players.filter((p) => !p.eliminated);
+    if (alive.length > 1) return false;
+    this.endGame();
+    return true;
+  }
+
+  private endGame() {
+    this.clearTimer();
+    this.clearBots();
+    this.phase = "gameOver";
+    this.turnPlayerId = null;
+    this.phaseEndsAt = null;
+
+    const ranked = [...this.players].sort((a, b) => {
+      if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+      if ((a.eliminatedOrder ?? 0) !== (b.eliminatedOrder ?? 0)) return (b.eliminatedOrder ?? 0) - (a.eliminatedOrder ?? 0);
+      return b.points - a.points;
+    });
+    const alive = this.players.filter((p) => !p.eliminated);
+    const best = this.gameAnswers.reduce<WallEntry | null>((top, e) => (!top || e.points > top.points ? e : top), null);
+    const nick = (id: string) => this.player(id)?.nickname ?? "?";
+
+    this.results = {
+      winnerId: alive.length === 1 ? alive[0].id : null,
+      standings: ranked.map((p, i) => ({
+        playerId: p.id,
+        nickname: p.nickname,
+        place: i + 1,
+        points: p.points,
+        answers: p.answers,
+        best: p.best,
+      })),
+      bestAnswer: best ? { ...best, nickname: nick(best.playerId) } : null,
+      missed: this.sampleMissed(6),
+    };
+    this.deps.usage?.flush();
+    this.changed();
+  }
+
+  private sampleMissed(n: number) {
+    if (!this.prompt) return [];
+    const rng = this.deps.rng ?? Math.random;
+    // Draw from the better-known leftovers: "you could've said Hoenn" lands better than trivia.
+    const left = [...this.prompt.key.answers]
+      .filter((id) => !this.used.has(id))
+      .map((id) => this.deps.ds.get(id)!)
+      .sort((a, b) => b.fame - a.fame)
+      .slice(0, n * 3);
+    const picked: Entity[] = [];
+    while (left.length && picked.length < n) picked.push(left.splice(Math.floor(rng() * left.length), 1)[0]);
+    return picked.sort((a, b) => b.fame - a.fame).map((e) => ({ name: e.name, sprite: e.sprite }));
+  }
+
+  // --- Helpers --------------------------------------------------------------
+
+  getPlayer(id: string) {
+    return this.players.find((p) => p.id === id);
+  }
+
+  private player(id: string) {
+    return this.getPlayer(id);
+  }
+
+  /** Next alive, connected player after the previous turn holder, in seat order. */
+  private findNextPlayer(): Player | null {
+    // Bots alone don't make a game: wait for a human to come back rather than play to an empty room.
+    if (this.humansConnected() === 0) return null;
+    const n = this.players.length;
+    const start = this.players.findIndex((p) => p.id === this.lastTurnPlayerId);
+    for (let i = 1; i <= n; i++) {
+      const p = this.players[(start + i + n) % n];
+      if (!p.eliminated && p.connected) return p;
+    }
+    return null;
+  }
+
+  private markConnected(p: Player) {
+    if (p.graceTimer) clearTimeout(p.graceTimer);
+    p.graceTimer = null;
+    p.connected = true;
+    p.disconnectedAt = null;
+    if (!p.bot && !this.player(this.hostId)?.connected) this.hostId = p.id;
+    if (this.phase === "turn" && !this.turnPlayerId && !this.timer) {
+      this.nextTurn();
+      return;
+    }
+    this.changed();
+  }
+
+  private reassignHost() {
+    const next = this.players.find((p) => p.connected && !p.bot && p.id !== this.hostId);
+    if (next) this.hostId = next.id;
+  }
+
+  private schedule(ms: number, fn: () => void) {
+    this.clearTimer();
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      fn();
+    }, ms);
+  }
+
+  private clearTimer() {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  dispose() {
+    this.clearTimer();
+    this.clearBots();
+    for (const p of this.players) if (p.graceTimer) clearTimeout(p.graceTimer);
+  }
+
+  private changed() {
+    this.lastActivity = Date.now();
+    this.deps.io.broadcastState(this);
+  }
+
+  snapshot(): RoomState {
+    const now = Date.now();
+    return {
+      code: this.code,
+      phase: this.phase,
+      hostId: this.hostId,
+      settings: this.settings,
+      players: this.players.map((p) => ({
+        id: p.id,
+        nickname: p.nickname,
+        bot: p.bot,
+        connected: p.connected,
+        lives: p.lives,
+        points: p.points,
+        answers: p.answers,
+        eliminated: p.eliminated,
+      })),
+      round: this.round,
+      prompt: this.prompt
+        ? {
+            text: this.prompt.text,
+            scope: this.prompt.scope,
+            category: this.prompt.category,
+            domain: this.prompt.domain,
+            total: this.prompt.key.answers.size,
+          }
+        : null,
+      wall: this.wall,
+      turn: this.turnPlayerId
+        ? { playerId: this.turnPlayerId, endsInMs: Math.max(0, this.turnEndsAt - now), durationMs: this.turnDurationMs }
+        : null,
+      phaseEndsInMs: this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - now) : null,
+      results: this.results,
+    };
+  }
+}

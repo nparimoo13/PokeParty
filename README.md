@@ -1,36 +1,169 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# PokéParty
 
-## Getting Started
+A real-time, head-to-head Pokémon trivia party game. Everyone joins a room, a prompt appears
+("Name a Pokémon with the ability Levitate"), and players take turns naming answers before the
+clock runs out. No repeats. Time out and you lose a heart; the last trainer standing wins.
+Rarer answers score more points.
 
-First, run the development server:
+Fan-made and **non-commercial**. Not affiliated with Nintendo, Game Freak, Creatures, or The
+Pokémon Company. Inspired by party word games like krillion.io's *Puffer Party* and by
+[Pokédle](https://pokedle.net) (inspiration only, no data or assets taken from it).
+
+## Quick start
+
+Requires Node 20.9+.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run build:data   # optional: /data is checked in; re-run to refresh from PokéAPI + Bulbapedia
+npm run dev          # Next.js on :3000 + socket server on :3001
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000, create a room, and open the invite link in a second tab (each tab is
+its own player) or on your phone.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+**Playing on phones over LAN:** run `npm run dev`, then browse to `http://<your-LAN-IP>:3000`.
+The client connects to the socket server on the same host at port 3001, and
+`next.config.ts` already allows common private-network origins in dev.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Scripts
 
-## Learn More
+| Script | What it does |
+| --- | --- |
+| `npm run dev` | Next dev server and socket server (watch mode) side by side |
+| `npm run build:data` | Rebuild `/data/*.json` from PokéAPI, then `/data/lore/*.json` from Bulbapedia |
+| `npm test` | Vitest: matcher, prompt generation, and room state machine |
+| `npm run prompts:report` | Every template's success rate and answer counts under several gen filters |
+| `npm run prompts:report -- --judge "Name a Fire-type Pokémon" charzard vulpix` | Try inputs against a prompt |
+| `npm run typecheck` / `npm run lint` | `tsc --noEmit` / ESLint |
+| `npm run build` / `npm start` | Production Next.js build / serve |
+| `npm run start:server` | Production socket server |
 
-To learn more about Next.js, take a look at the following resources:
+## How it works
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```
+scripts/        build-time data pulls (cached in .cache/, throttled)
+data/           generated JSON the game reads at runtime
+src/engine/     question engine: dataset, matcher, rarity, prompt templates (no I/O, no sockets)
+src/shared/     protocol types + settings shared by server and client
+server/         Socket.IO server: room manager + authoritative room state machine
+src/app, src/components, src/lib   Next.js frontend
+tests/          unit tests
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+### Data
 
-## Deploy on Vercel
+- `scripts/build-data.ts` pulls Pokémon, forms, stats, types, abilities, moves, evolutions, items,
+  and generations from the [PokéAPI](https://pokeapi.co) GraphQL endpoint in a few dozen paged
+  queries. Responses are cached under `.cache/` and requests are throttled and retried with
+  backoff, in line with PokéAPI's fair-use policy. Delete `.cache/` to force a fresh pull.
+- `scripts/build-lore.ts` reads category listings from the
+  [Bulbapedia](https://bulbapedia.bulbagarden.net) MediaWiki API (about 1 request per second, cached)
+  and merges them with a hand-curated main-series layer (`scripts/lore-curation.ts`): professors,
+  Gym Leaders, Elite Four, Champions, villain teams and leaders, Frontier Brains, towns, regions,
+  and Pokémon groups (legendary, mythical, Ultra Beasts, paradox, fossils, starters, babies).
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+### Question engine
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Each prompt is a `PromptTemplate` (`src/engine/prompts/templates.ts`) with `text`,
+`generateParams`, `validAnswers`, and `minAnswers`. There are 62 templates across 11 categories:
+base stats, types, abilities, moves, evolution, generations and names, legendaries and groups,
+Pokédex trivia, characters, items, and places. The generator picks a category, then a template,
+and rerolls when a combination has too few answers under the room's generation filter.
+
+Answer matching (`src/engine/matcher.ts`):
+
+- Input is normalized: case, accents, punctuation, and "♀/♂" are folded, so `mr mime`, `Mr. Mime`,
+  and `MR.MIME` all match, and so do `farfetchd` and `flabebe`.
+- An exact name or alias always wins. Otherwise a typo budget scaled to input length allows
+  `charzard` → Charizard but never turns an exact wrong answer (Raichu on a Fire prompt) into a
+  right one.
+- Regional forms: "Alolan Vulpix", "Vulpix Alola", and so on all resolve. A form only counts as its
+  own answer when its base species doesn't qualify; on an Ice prompt, plain "Vulpix" is credited
+  as Alolan Vulpix.
+- Characters who appear in several lists (Lance, Koga, Kukui) are one answer.
+
+Rarity scoring (`src/engine/rarity.ts`) ranks each answer among the prompt's valid answers. It
+blends a fame prior (starters, legendaries, and early generations are "famous") with how often
+players have actually given that answer. Answers score 100–300 points across four tiers
+(common, uncommon, rare, ultra).
+
+### Multiplayer
+
+The socket server (`server/`) is authoritative: it owns the timer, turn order, validation, lives,
+and scoring. Clients only ever receive the prompt text, the answer count, and the answers already
+claimed, never the answer list.
+
+- **Rooms:** 4-letter codes, 2–8 players. The host sets the turn timer (default 10s, shrinking 0.5s
+  per full rotation, minimum 4s), lives (default 3), categories, and a generation range.
+- **Turns:** a valid answer goes on the wall with its sprite and points. "Already said!" and
+  wrong answers let you keep typing until the clock runs out. A timeout costs a heart.
+- **Rounds:** when every answer has been claimed, a new prompt comes up.
+- **Game over:** shows the winner, standings, rarest answer, and some answers nobody said.
+  "Play again" returns everyone to the same lobby.
+- **Disconnects:** a disconnected player's turns are skipped. Reloading or reconnecting reclaims
+  the seat (per-tab token), and so does rejoining with the same nickname within 60 seconds. The
+  host role passes on if the host leaves.
+
+### Test bots
+
+The host can add bots in the lobby (the **Add a test bot** panel), so you can try the game solo or
+fill a room without recruiting friends. Bots run on the server and go through the same
+`Room.submit()` path as people, so they exercise the real timer, validation, hearts, and scoring.
+
+| Bot | Behavior |
+| --- | --- |
+| ⚡ Whiz | Fast and always right |
+| 🙂 Casual | Mostly right; sometimes typos, a wrong guess first, or gives up |
+| 🤪 Clumsy | Every turn: a wrong answer, a duplicate, then a typo'd correct answer |
+| 😴 Sleepy | Never answers: tests timeouts, heart loss, and elimination |
+
+Bots only join in the lobby, count toward the 8-player cap, never become host, and don't keep a
+room alive: if the last human leaves, the game pauses (and the room is eventually swept). Their
+logic lives in `server/bots.ts` as a pure `planTurn()` function, covered by `tests/bots.test.ts`.
+
+Room state lives in memory. The only thing written to disk is the answer-usage history used for
+rarity (`server-data/usage.json`).
+
+## Configuration
+
+| Variable | Used by | Default |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SOCKET_URL` | frontend (build time) | `<page protocol>//<page host>:3001` |
+| `PORT` | socket server | `3001` |
+| `CLIENT_ORIGIN` | socket server CORS, comma-separated | any origin |
+| `USAGE_FILE` | socket server | `server-data/usage.json` |
+| `POKEPARTY_DATA_DIR` | engine | `./data` |
+
+## Deploying
+
+The frontend and the socket server deploy separately.
+
+1. **Socket server** on Railway, Fly.io, Render, or any long-running Node host (not serverless,
+   because it holds WebSockets and in-memory rooms):
+   - Install: `npm install`
+   - Start: `npm run start:server`
+   - Set `CLIENT_ORIGIN=https://your-frontend.vercel.app`. The host's `PORT` is picked up
+     automatically.
+   - Optional: mount a volume and point `USAGE_FILE` at it so rarity history survives restarts.
+   - Run a single instance. Rooms are in memory, so scaling out would need sticky sessions and a
+     shared store.
+   - Health check: `GET /health`.
+2. **Frontend** on Vercel: import the repo, set `NEXT_PUBLIC_SOCKET_URL=https://your-socket-host`,
+   and deploy.
+
+PartyKit or Cloudflare Durable Objects would also fit well, since one room maps naturally to one
+durable object. That route means porting `server/room.ts` behind their connection API. The room
+logic itself has no Socket.IO dependency; it talks through the small `RoomIO` interface.
+
+## Attribution and license notes
+
+- Pokémon data and sprites: [PokéAPI](https://pokeapi.co) and
+  [PokeAPI/sprites](https://github.com/PokeAPI/sprites). Data is pulled at build time only and
+  cached, following PokéAPI's fair-use policy.
+- Character, location, and group data: [Bulbapedia](https://bulbapedia.bulbagarden.net), licensed
+  [CC BY-NC-SA 2.5](https://creativecommons.org/licenses/by-nc-sa/2.5/). Derived data in
+  `data/lore/` carries the same license. Because of this, the project must stay non-commercial,
+  and the attribution footer must remain in the app.
+- Pokémon and all related names are trademarks of Nintendo, Game Freak, Creatures Inc., and The
+  Pokémon Company. This fan project uses original styling and no official logos.

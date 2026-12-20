@@ -20,6 +20,12 @@
 # production
 /build
 
+# data build cache (delete to force a fresh pull from PokéAPI / Bulbapedia)
+/.cache/
+
+# answer-usage history written by the socket server
+/server-data/
+
 # misc
 .DS_Store
 *.pem

@@ -1,0 +1,119 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { session, useStoredNickname } from "@/lib/session";
+import { getSocket } from "@/lib/socket";
+import { normalizeRoomCode, sanitizeNickname } from "@/shared/protocol";
+import { Ball, btn, card, input } from "./ui";
+
+const EXAMPLES = [
+  "Name a Pokémon with base Sp. Atk of 120+",
+  "Name a Gym Leader from Kanto",
+  "Name a Dragon-type move",
+  "Name a Pokémon that evolves by trade",
+  "Name a Pokémon Professor",
+];
+
+export function HomeScreen() {
+  const router = useRouter();
+  const stored = useStoredNickname();
+  const [typed, setTyped] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const nickname = typed ?? stored ?? "";
+  const cleanName = sanitizeNickname(nickname);
+
+  const create = () => {
+    if (!cleanName) return setError("Pick a nickname first.");
+    setBusy(true);
+    setError(null);
+    session.setNickname(cleanName);
+    getSocket()
+      .timeout(6000)
+      .emit("createRoom", { nickname: cleanName }, (err, res) => {
+        setBusy(false);
+        if (err) return setError("Can't reach the game server. Is it running? (npm run dev starts it on port 3001)");
+        if (!res.ok) return setError(res.error);
+        session.setToken(res.code, res.token);
+        router.push(`/room/${res.code}`);
+      });
+  };
+
+  const join = (e: React.FormEvent) => {
+    e.preventDefault();
+    const c = normalizeRoomCode(code);
+    if (!cleanName) return setError("Pick a nickname first.");
+    if (c.length !== 4) return setError("Room codes are 4 letters.");
+    session.setNickname(cleanName);
+    router.push(`/room/${c}`);
+  };
+
+  return (
+    <div className="flex flex-1 flex-col gap-6">
+      <header className="flex flex-col items-center gap-3 pt-4 text-center">
+        <Ball className="h-16 w-16 animate-float drop-shadow-[0_6px_0_rgba(0,0,0,0.25)]" />
+        <h1 className="font-display text-5xl font-bold tracking-tight">
+          Poké<span className="text-sun">Party</span>
+        </h1>
+        <p className="max-w-sm text-cream/75">
+          Take turns naming answers that fit the prompt. No repeats, beat the clock, and save your hearts. Rare answers
+          score big.
+        </p>
+      </header>
+
+      <section className={`${card} flex flex-col gap-4 p-5`}>
+        <label className="flex flex-col gap-2">
+          <span className="text-sm font-bold uppercase tracking-wider text-cream/60">Your nickname</span>
+          <input
+            className={input}
+            value={nickname}
+            onChange={(e) => setTyped(e.target.value)}
+            maxLength={16}
+            placeholder="e.g. Red"
+            autoComplete="nickname"
+            enterKeyHint="done"
+          />
+        </label>
+
+        <button type="button" className={btn.primary} onClick={create} disabled={busy}>
+          {busy ? "Creating…" : "Create a room"}
+        </button>
+
+        <div className="flex items-center gap-3 text-xs font-bold uppercase tracking-wider text-cream/40">
+          <span className="h-px flex-1 bg-white/10" /> or join friends <span className="h-px flex-1 bg-white/10" />
+        </div>
+
+        <form onSubmit={join} className="flex gap-2">
+          <input
+            className={`${input} flex-1 text-center font-display text-2xl uppercase tracking-[0.35em]`}
+            value={code}
+            onChange={(e) => setCode(normalizeRoomCode(e.target.value))}
+            placeholder="CODE"
+            inputMode="text"
+            autoCapitalize="characters"
+            autoComplete="off"
+            aria-label="Room code"
+          />
+          <button type="submit" className={`${btn.secondary} shrink-0`} disabled={code.length !== 4}>
+            Join
+          </button>
+        </form>
+
+        {error && <p className="animate-rise rounded-xl bg-berry/20 px-3 py-2 text-sm text-cream">{error}</p>}
+      </section>
+
+      <section className="flex flex-col gap-2 px-1">
+        <h2 className="text-xs font-bold uppercase tracking-wider text-cream/50">Prompts like…</h2>
+        <ul className="flex flex-wrap gap-2">
+          {EXAMPLES.map((e) => (
+            <li key={e} className="rounded-full bg-white/[0.06] px-3 py-1.5 text-sm text-cream/80 ring-1 ring-white/10">
+              {e}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
