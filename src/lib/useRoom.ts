@@ -86,6 +86,7 @@ export function useRoom(code: string, nickname: string) {
     removeBot: useCallback((playerId: string) => getSocket().emit("removeBot", { playerId }), []),
     submit: useCallback((text: string) => getSocket().emit("submitAnswer", { text }), []),
     typing: useCallback((text: string) => getSocket().emit("typing", { text }), []),
+    skip: useCallback(() => getSocket().emit("skipPrompt"), []),
     playAgain: useCallback(() => getSocket().emit("playAgain"), []),
     leave: useCallback(() => {
       getSocket().emit("leaveRoom");

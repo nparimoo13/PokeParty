@@ -4,7 +4,10 @@ import { judgeAnswer } from "../src/engine/matcher";
 import { generatePrompt, scoreAnswer, type Prompt } from "../src/engine/prompts/generate";
 import { ALL_CATEGORY_IDS, MAX_GEN, MIN_GEN, type CategoryId } from "../src/shared/categories";
 import {
+  ANSWERS_PER_PLAYER,
+  BLESSING_THRESHOLD,
   DEFAULT_SETTINGS,
+  MAX_BONUS_LIVES,
   MAX_PLAYERS,
   MIN_PLAYERS,
   MIN_TURN_SECONDS,
@@ -30,6 +33,10 @@ export const ROTATE_INTRO_MS = 2000;
 export const ROUND_OVER_MS = 3500;
 /** Pause after a timeout so everyone sees the heart break before the next turn. */
 export const TIMEOUT_BEAT_MS = 1200;
+/** Pause after the last player skips, so everyone sees it before the fresh prompt arrives. */
+export const SKIP_BEAT_MS = 900;
+/** How long a picky bot "reads" a prompt before skipping it. */
+const PICKY_DELAY_MS = 900;
 /** Extra time the server allows past the displayed deadline to absorb network latency. */
 export const LATENCY_GRACE_MS = 300;
 const MIN_SUBMIT_INTERVAL_MS = 120;
@@ -69,6 +76,8 @@ export class Room {
   private prompt: Prompt | null = null;
   private used = new Set<string>();
   private wall: WallEntry[] = [];
+  /** Players who have skipped the current prompt (only possible while nobody has answered it). */
+  private skipped = new Set<string>();
   private gameAnswers: WallEntry[] = [];
   private turnPlayerId: string | null = null;
   private lastTurnPlayerId: string | null = null;
@@ -121,6 +130,7 @@ export class Room {
       connected: true,
       lives: this.settings.lives,
       points: 0,
+      blessing: 0,
       answers: 0,
       eliminated: false,
       disconnectedAt: null,
@@ -217,6 +227,7 @@ export class Room {
       connected: true,
       lives: this.settings.lives,
       points: 0,
+      blessing: 0,
       answers: 0,
       eliminated: false,
       disconnectedAt: null,
@@ -264,7 +275,7 @@ export class Room {
     if (this.phase !== "lobby") throw new RoomError("The game has already started.");
     if (this.connectedCount() < MIN_PLAYERS) throw new RoomError(`Need at least ${MIN_PLAYERS} players to start.`);
     for (const p of this.players) {
-      Object.assign(p, { lives: this.settings.lives, points: 0, answers: 0, eliminated: false, eliminatedOrder: null, best: null });
+      Object.assign(p, { lives: this.settings.lives, points: 0, blessing: 0, answers: 0, eliminated: false, eliminatedOrder: null, best: null });
     }
     this.turnsTaken = 0;
     this.round = 0;
@@ -280,7 +291,7 @@ export class Room {
     if (by !== this.hostId || this.phase !== "gameOver") return;
     for (const p of [...this.players]) if (!p.connected) this.remove(p.id);
     for (const p of this.players) {
-      Object.assign(p, { lives: this.settings.lives, points: 0, answers: 0, eliminated: false, eliminatedOrder: null, best: null });
+      Object.assign(p, { lives: this.settings.lives, points: 0, blessing: 0, answers: 0, eliminated: false, eliminatedOrder: null, best: null });
     }
     this.phase = "lobby";
     this.prompt = null;
@@ -330,14 +341,32 @@ export class Room {
     this.wall.push(entry);
     this.gameAnswers.push(entry);
     p.points += entry.points;
+    p.blessing += entry.points;
     p.answers += 1;
     if (!p.best || entry.points > p.best.points) p.best = entry;
     this.deps.io.emit({ type: "accepted", entry });
+    this.bless(p);
 
     this.turnsTaken += 1;
     this.turnPlayerId = null;
-    if (this.used.size >= this.prompt.key.answers.size) this.roundOver();
+    if (this.used.size >= this.prompt.key.answers.size) this.roundOver("exhausted");
+    else if (this.quotaMet()) this.roundOver("quota");
     else this.nextTurn();
+  }
+
+  /**
+   * Skip the prompt you were dealt. Only allowed until someone answers it: a correct answer puts the
+   * prompt in play. The turn passes to the next player (no life lost, no clock shrink), and once every
+   * active player has skipped, a fresh prompt replaces it.
+   */
+  pass(playerId: string) {
+    const p = this.player(playerId);
+    if (!p || this.phase !== "turn" || this.turnPlayerId !== playerId || !this.prompt) return;
+    if (this.wall.length > 0 || this.skipped.has(playerId)) return;
+    this.skipped.add(playerId);
+    this.deps.io.emit({ type: "passed", playerId });
+    this.turnPlayerId = null;
+    this.nextTurn();
   }
 
   typing(playerId: string, text: string) {
@@ -363,6 +392,7 @@ export class Room {
     this.round += 1;
     this.used = new Set();
     this.wall = [];
+    this.skipped = new Set();
     this.phase = "intro";
     this.turnPlayerId = null;
     this.phaseEndsAt = Date.now() + introMs;
@@ -380,7 +410,17 @@ export class Room {
     this.clearTimer();
     this.clearBots();
     if (this.checkGameOver()) return;
-    const next = this.findNextPlayer();
+    if (this.quotaMet()) {
+      this.turnPlayerId = null;
+      this.roundOver("quota");
+      return;
+    }
+    if (this.skipChainComplete()) {
+      this.promptSkipped();
+      return;
+    }
+    // While a prompt is being skipped round the table, only players who haven't skipped yet get it.
+    const next = this.findNextPlayer(this.wall.length === 0 && this.skipped.size > 0 ? this.skipped : undefined);
     if (!next) {
       // Everyone still alive is disconnected: wait for someone to come back.
       this.turnPlayerId = null;
@@ -401,10 +441,46 @@ export class Room {
     this.changed();
   }
 
+  /** Players who can still act on this prompt. */
+  private eligible() {
+    return this.players.filter((p) => !p.eliminated && p.connected);
+  }
+
+  /** Has every active player given ANSWERS_PER_PLAYER correct answers to this prompt? */
+  private quotaMet() {
+    const who = this.eligible();
+    if (!who.length || this.wall.length < ANSWERS_PER_PLAYER) return false;
+    const counts = new Map<string, number>();
+    for (const w of this.wall) counts.set(w.playerId, (counts.get(w.playerId) ?? 0) + 1);
+    return who.every((p) => (counts.get(p.id) ?? 0) >= ANSWERS_PER_PLAYER);
+  }
+
+  /** Nobody has answered and every active player has skipped. */
+  private skipChainComplete() {
+    if (this.wall.length > 0) return false;
+    const who = this.eligible();
+    return who.length > 0 && who.every((p) => this.skipped.has(p.id));
+  }
+
+  private promptSkipped() {
+    this.turnPlayerId = null;
+    this.deps.io.emit({ type: "promptSkipped" });
+    this.schedule(SKIP_BEAT_MS, () => this.startRound(ROTATE_INTRO_MS));
+    this.changed();
+  }
+
   /** Queue a bot's typing and answers for the turn that just started. */
   private planBot(p: Player) {
     if (!p.bot || !this.prompt) return;
     const seq = this.turnSeq;
+    if (p.bot === "picky" && this.wall.length === 0 && !this.skipped.has(p.id)) {
+      this.botTimers.push(
+        setTimeout(() => {
+          if (this.turnSeq === seq && this.turnPlayerId === p.id) this.pass(p.id);
+        }, PICKY_DELAY_MS),
+      );
+      return;
+    }
     const steps = planTurn(p.bot, {
       ds: this.deps.ds,
       prompt: this.prompt,
@@ -437,6 +513,8 @@ export class Room {
     const couldHaveSaid = this.sampleMissed(3).map((m) => m.name);
     this.deps.io.emit({ type: "timeout", playerId: p.id, livesLeft: p.lives, couldHaveSaid });
     if (p.lives === 0) this.eliminate(p);
+    // A full blessing bar that was waiting for room (already at the life cap) pays out now.
+    else this.bless(p);
     this.turnPlayerId = null;
     if (this.checkGameOver()) return;
     // A lost life retires the prompt: after the heart-break beat, the next player starts a fresh one.
@@ -444,16 +522,32 @@ export class Room {
     this.changed();
   }
 
-  private roundOver() {
+  private roundOver(reason: "quota" | "exhausted") {
     this.phase = "roundOver";
     this.phaseEndsAt = Date.now() + ROUND_OVER_MS;
     this.phaseDurationMs = ROUND_OVER_MS;
-    this.deps.io.emit({ type: "exhausted" });
+    this.deps.io.emit({ type: "cleared", reason });
     this.schedule(ROUND_OVER_MS, () => {
       this.phaseEndsAt = null;
       this.startRound(ROTATE_INTRO_MS);
     });
     this.changed();
+  }
+
+  /**
+   * Jirachi's blessing: a full bar grants one extra life (up to MAX_BONUS_LIVES above the starting
+   * count) and the surplus carries over. At the life cap the bar just stays full, and pays out as soon
+   * as the player loses a life.
+   */
+  private bless(p: Player) {
+    if (p.eliminated) return;
+    const cap = this.settings.lives + MAX_BONUS_LIVES;
+    while (p.blessing >= BLESSING_THRESHOLD && p.lives < cap) {
+      p.blessing -= BLESSING_THRESHOLD;
+      p.lives += 1;
+      this.deps.io.emit({ type: "blessed", playerId: p.id, livesNow: p.lives });
+    }
+    if (p.lives >= cap) p.blessing = Math.min(p.blessing, BLESSING_THRESHOLD);
   }
 
   private eliminate(p: Player) {
@@ -530,14 +624,14 @@ export class Room {
   }
 
   /** Next alive, connected player after the previous turn holder, in seat order. */
-  private findNextPlayer(): Player | null {
+  private findNextPlayer(exclude?: Set<string>): Player | null {
     // Bots alone don't make a game: wait for a human to come back rather than play to an empty room.
     if (this.humansConnected() === 0) return null;
     const n = this.players.length;
     const start = this.players.findIndex((p) => p.id === this.lastTurnPlayerId);
     for (let i = 1; i <= n; i++) {
       const p = this.players[(start + i + n) % n];
-      if (!p.eliminated && p.connected) return p;
+      if (!p.eliminated && p.connected && !exclude?.has(p.id)) return p;
     }
     return null;
   }
@@ -598,6 +692,7 @@ export class Room {
         connected: p.connected,
         lives: p.lives,
         points: p.points,
+        blessing: p.blessing,
         answers: p.answers,
         eliminated: p.eliminated,
       })),
@@ -612,6 +707,7 @@ export class Room {
           }
         : null,
       wall: this.wall,
+      skipped: [...this.skipped],
       turn: this.turnPlayerId
         ? { playerId: this.turnPlayerId, endsInMs: Math.max(0, this.turnEndsAt - now), durationMs: this.turnDurationMs }
         : null,

@@ -176,6 +176,11 @@ io.on("connection", (socket: GameSocket) => {
     if (ctx) ctx.room.submit(ctx.playerId, str(payload?.text));
   });
 
+  socket.on("skipPrompt", () => {
+    const ctx = currentRoom(socket);
+    if (ctx) ctx.room.pass(ctx.playerId);
+  });
+
   socket.on("typing", (payload) => {
     const ctx = currentRoom(socket);
     if (ctx) ctx.room.typing(ctx.playerId, str(payload?.text, 40));

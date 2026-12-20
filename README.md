@@ -103,10 +103,25 @@ claimed, never the answer list.
   to others) before your turn, and a new prompt clears whatever you'd typed.
 - **Prompts rotate on a miss:** a prompt stays up as long as players keep answering. When someone
   runs out of time, they lose a heart, the room is shown a few answers they could have said, and
-  the next player starts a fresh prompt (like Puffer Party). A prompt also rotates if every answer
-  gets claimed.
-- **The Magikarp arena:** players stand on pedestals around a Magikarp (you're always at the
-  bottom). It locks onto whoever's turn it is, charging up as their timer drains, and when time runs
+  the next player starts a fresh prompt (like Puffer Party).
+- **Clearing a prompt:** a prompt is cleared, and a new one starts, once every active player has
+  given **4 correct answers** to it (`ANSWERS_PER_PLAYER`), so nobody has to exhaust the answer bank.
+  Each pedestal shows four pips that light up as that player scores. Players who are eliminated or
+  disconnected aren't counted. If a prompt's whole answer pool is claimed first, it clears early.
+- **Skipping:** when a prompt first appears, whoever's turn it is can **Skip** it. That passes the
+  prompt to the next player (no heart lost, the clock doesn't shrink), who can skip too, and so on.
+  Once every active player has skipped, a fresh prompt replaces it. The moment anyone answers it
+  correctly, the prompt is in play and can't be skipped any more. Running out of time instead of
+  skipping still costs a heart. The test bot **Picky** skips every fresh prompt, so you can try this
+  without friends.
+- **Jirachi's blessing:** every player has a golden bar under their name that fills with the points
+  each correct answer scores, so rare answers fill it fastest. When it reaches `BLESSING_THRESHOLD`
+  (5000, a few dozen answers) Jirachi flies in and grants an extra life, up to `MAX_BONUS_LIVES`
+  (2) above your starting hearts; the surplus carries over. At the cap the bar stays full and pays out
+  as soon as you lose a life. Both numbers live in `src/shared/protocol.ts`; the logic is `Room.bless`.
+- **The Magikarp arena:** the whole screen is the ruin cave. Players stand on pedestals around a
+  Gyarados (you're always at the bottom), with the prompt, answer box and answer wall floating over
+  it. The geometry is measured from the viewport, so it scales from phones to big monitors. It locks onto whoever's turn it is, charging up as their timer drains, and when time runs
   out it fires **Hyper Beam** at them, which is the heart they lose. It's all client-side visuals
   driven by the server's turn timer and `timeout` event (`src/components/arena/`); sprites are the
   animated Gen 5 GIFs from the PokéAPI sprites repo.

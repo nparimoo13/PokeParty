@@ -3,7 +3,8 @@ import { getDataset } from "../src/engine/dataset";
 import type { Prompt } from "../src/engine/prompts/generate";
 import { mulberry32 } from "../src/engine/random";
 import type { GameEvent, RoomState } from "../src/shared/protocol";
-import { INTRO_MS, LATENCY_GRACE_MS, ROTATE_INTRO_MS, Room, RoomError, TIMEOUT_BEAT_MS } from "../server/room";
+import { ANSWERS_PER_PLAYER, BLESSING_THRESHOLD, DEFAULT_SETTINGS, MAX_BONUS_LIVES } from "../src/shared/protocol";
+import { INTRO_MS, LATENCY_GRACE_MS, ROTATE_INTRO_MS, Room, RoomError, SKIP_BEAT_MS, TIMEOUT_BEAT_MS } from "../server/room";
 
 const ds = getDataset();
 
@@ -219,13 +220,249 @@ describe("turns", () => {
     const ids = [...t.prompt().key.answers];
     for (const id of ids.slice(0, -1)) used.add(id);
     t.room.submit(t.state().turn!.playerId, ds.get(ids.at(-1)!)!.name);
-    expect(t.eventsOf("exhausted")).toHaveLength(1);
+    expect(t.eventsOf("cleared")).toEqual([{ type: "cleared", reason: "exhausted" }]);
     expect(t.state().phase).toBe("roundOver");
     vi.advanceTimersByTime(3500);
     expect(t.state().phase).toBe("intro");
     expect(t.state().round).toBe(2);
     expect(t.state().prompt!.text).not.toBe(firstPrompt);
     expect(t.state().wall).toHaveLength(0);
+  });
+});
+
+/** Answer correctly for whoever's turn it is, `n` times (stopping early if the prompt changes state). */
+function answerTurns(t: ReturnType<typeof setup>, n: number) {
+  for (let i = 0; i < n && t.state().phase === "turn" && t.state().turn; i++) {
+    t.room.submit(t.state().turn!.playerId, freeAnswers(t)[0]);
+    vi.advanceTimersByTime(200);
+  }
+}
+
+describe("clearing a prompt", () => {
+  it("only moves on once every player has answered it ANSWERS_PER_PLAYER times", () => {
+    const t = setup();
+    startGame(t, ["A", "B"]);
+    const first = t.state().prompt!.text;
+    expect(t.prompt().key.answers.size).toBeGreaterThanOrEqual(ANSWERS_PER_PLAYER * 2 + 1);
+    // One short of everyone's quota: still the same prompt.
+    answerTurns(t, ANSWERS_PER_PLAYER * 2 - 1);
+    expect(t.state().phase).toBe("turn");
+    expect(t.state().prompt!.text).toBe(first);
+    expect(t.eventsOf("cleared")).toHaveLength(0);
+    // The last answer completes the quota.
+    answerTurns(t, 1);
+    expect(t.eventsOf("cleared")).toEqual([{ type: "cleared", reason: "quota" }]);
+    expect(t.state().phase).toBe("roundOver");
+    vi.advanceTimersByTime(3500);
+    expect(t.state().phase).toBe("intro");
+    expect(t.state().round).toBe(2);
+    expect(t.state().prompt!.text).not.toBe(first);
+  });
+
+  it("needs every player to hit the quota, not just the total", () => {
+    const t = setup();
+    startGame(t, ["A", "B", "C"]);
+    // Three players, so a total of 4 * 3 - 1 answers is never enough.
+    answerTurns(t, ANSWERS_PER_PLAYER * 3 - 1);
+    expect(t.state().phase).toBe("turn");
+    const counts = new Map<string, number>();
+    for (const w of t.state().wall) counts.set(w.playerId, (counts.get(w.playerId) ?? 0) + 1);
+    expect([...counts.values()].some((c) => c < ANSWERS_PER_PLAYER)).toBe(true);
+  });
+
+  it("ignores players who left or are eliminated when counting", () => {
+    const t = setup();
+    const [a, b, c] = startGame(t, ["A", "B", "C"]);
+    // C drops out; A and B only have to hit the quota between themselves.
+    t.room.disconnect(c.id);
+    for (let i = 0; i < 40 && t.state().phase === "turn" && t.state().turn; i++) {
+      const who = t.state().turn!.playerId;
+      expect([a.id, b.id]).toContain(who);
+      answerTurns(t, 1);
+    }
+    expect(t.eventsOf("cleared")).toHaveLength(1);
+  });
+});
+
+describe("skipping a prompt", () => {
+  it("passes the turn on without costing a life or shrinking the clock", () => {
+    const t = setup();
+    startGame(t, ["A", "B", "C"]);
+    const first = t.state().turn!.playerId;
+    const prompt = t.state().prompt!.text;
+    t.room.pass(first);
+    expect(t.eventsOf("passed")).toEqual([{ type: "passed", playerId: first }]);
+    const second = t.state().turn!.playerId;
+    expect(second).not.toBe(first);
+    expect(t.state().prompt!.text).toBe(prompt);
+    expect(t.state().skipped).toEqual([first]);
+    expect(t.state().turn!.durationMs).toBe(10_000);
+    expect(t.state().players.find((p) => p.id === first)!.lives).toBe(3);
+    // The next player can skip it too.
+    t.room.pass(second);
+    expect(t.state().skipped).toEqual([first, second]);
+    expect(t.state().turn!.playerId).not.toBe(first);
+    expect(t.state().turn!.playerId).not.toBe(second);
+    expect(t.state().turn!.durationMs).toBe(10_000);
+  });
+
+  it("swaps the prompt once every player has skipped it", () => {
+    const t = setup();
+    const players = startGame(t, ["A", "B", "C"]);
+    const prompt = t.state().prompt!.text;
+    for (let i = 0; i < 3; i++) t.room.pass(t.state().turn!.playerId);
+    expect(t.eventsOf("passed")).toHaveLength(3);
+    expect(t.eventsOf("promptSkipped")).toHaveLength(1);
+    expect(t.state().turn).toBeNull();
+    vi.advanceTimersByTime(SKIP_BEAT_MS);
+    expect(t.state().phase).toBe("intro");
+    expect(t.state().round).toBe(2);
+    expect(t.state().prompt!.text).not.toBe(prompt);
+    expect(t.state().skipped).toEqual([]);
+    vi.advanceTimersByTime(ROTATE_INTRO_MS);
+    expect(t.state().phase).toBe("turn");
+    // Nobody lost a life.
+    expect(t.state().players.every((p) => p.lives === 3)).toBe(true);
+    expect(players).toHaveLength(3);
+  });
+
+  it("is only allowed until someone answers the prompt", () => {
+    const t = setup();
+    startGame(t, ["A", "B", "C"]);
+    const first = t.state().turn!.playerId;
+    t.room.pass(first); // the first player skips
+    const second = t.state().turn!.playerId;
+    t.room.submit(second, freeAnswers(t)[0]); // the second answers: it is now in play
+    const third = t.state().turn!.playerId;
+    t.room.pass(third);
+    expect(t.eventsOf("passed")).toHaveLength(1);
+    expect(t.state().turn!.playerId).toBe(third);
+    expect(t.state().skipped).toEqual([first]);
+  });
+
+  it("still works after wrong guesses, since those don't put the prompt in play", () => {
+    const t = setup();
+    startGame(t, ["A", "B"]);
+    const first = t.state().turn!.playerId;
+    vi.advanceTimersByTime(200);
+    t.room.submit(first, "zzzzzz");
+    t.room.pass(first);
+    expect(t.eventsOf("passed")).toHaveLength(1);
+    expect(t.state().turn!.playerId).not.toBe(first);
+  });
+
+  it("ignores skips from players whose turn it isn't", () => {
+    const t = setup();
+    const players = startGame(t, ["A", "B", "C"]);
+    const other = players.find((p) => p.id !== t.state().turn!.playerId)!;
+    t.room.pass(other.id);
+    expect(t.eventsOf("passed")).toHaveLength(0);
+    expect(t.state().skipped).toEqual([]);
+  });
+
+  it("still costs a life if you run out of time instead of skipping", () => {
+    const t = setup();
+    startGame(t, ["A", "B", "C"]);
+    t.room.pass(t.state().turn!.playerId);
+    const second = t.state().turn!.playerId;
+    vi.advanceTimersByTime(turnLength(t));
+    expect(t.eventsOf("timeout")).toMatchObject([{ playerId: second, livesLeft: 2 }]);
+  });
+
+  it("finishes the skip if the last player left to decide disconnects", () => {
+    const t = setup();
+    startGame(t, ["A", "B", "C"]);
+    t.room.pass(t.state().turn!.playerId);
+    t.room.pass(t.state().turn!.playerId);
+    const last = t.state().turn!.playerId;
+    t.room.disconnect(last);
+    expect(t.eventsOf("promptSkipped")).toHaveLength(1);
+    vi.advanceTimersByTime(SKIP_BEAT_MS);
+    expect(t.state().round).toBe(2);
+  });
+
+  it("lets a picky bot skip a fresh prompt on its own", () => {
+    const t = setup();
+    const ash = t.room.join("Ash");
+    t.room.addBot(ash.id, "picky");
+    t.room.start(ash.id);
+    vi.advanceTimersByTime(INTRO_MS);
+    const bot = t.state().players.find((p) => p.bot)!;
+    // Skip whenever it's Ash's turn; the bot skips by itself.
+    for (let i = 0; i < 6 && t.eventsOf("promptSkipped").length === 0; i++) {
+      if (t.state().turn?.playerId === ash.id) t.room.pass(ash.id);
+      vi.advanceTimersByTime(1000);
+    }
+    expect(t.eventsOf("passed").some((e) => e.playerId === bot.id)).toBe(true);
+    expect(t.eventsOf("promptSkipped")).toHaveLength(1);
+  });
+});
+
+describe("Jirachi's blessing", () => {
+  const current = (t: ReturnType<typeof setup>) => t.room.players.find((p) => p.id === t.state().turn!.playerId)!;
+
+  it("fills the bar with the points of each correct answer", () => {
+    const t = setup();
+    startGame(t, ["A", "B"]);
+    const p = current(t);
+    expect(p.blessing).toBe(0);
+    t.room.submit(p.id, freeAnswers(t)[0]);
+    const entry = t.state().wall[0];
+    expect(p.blessing).toBe(entry.points);
+    expect(t.state().players.find((x) => x.id === p.id)!.blessing).toBe(entry.points);
+    // Other players' bars are untouched.
+    expect(t.room.players.find((x) => x.id !== p.id)!.blessing).toBe(0);
+  });
+
+  it("grants an extra life when the bar fills, and carries the surplus over", () => {
+    const t = setup();
+    startGame(t, ["A", "B"]);
+    const p = current(t);
+    p.blessing = BLESSING_THRESHOLD - 1;
+    t.room.submit(p.id, freeAnswers(t)[0]);
+    const points = t.state().wall[0].points;
+    expect(p.lives).toBe(DEFAULT_SETTINGS.lives + 1);
+    expect(p.blessing).toBe(points - 1);
+    expect(t.eventsOf("blessed")).toEqual([{ type: "blessed", playerId: p.id, livesNow: DEFAULT_SETTINGS.lives + 1 }]);
+  });
+
+  it("does not bless a bar that isn't full", () => {
+    const t = setup();
+    startGame(t, ["A", "B"]);
+    const p = current(t);
+    p.blessing = BLESSING_THRESHOLD - 400;
+    t.room.submit(p.id, freeAnswers(t)[0]);
+    expect(p.lives).toBe(DEFAULT_SETTINGS.lives);
+    expect(t.eventsOf("blessed")).toHaveLength(0);
+  });
+
+  it("stops at the bonus-life cap, then pays out when a life is lost", () => {
+    const t = setup();
+    startGame(t, ["A", "B"]);
+    const p = current(t);
+    const cap = DEFAULT_SETTINGS.lives + MAX_BONUS_LIVES;
+    p.lives = cap;
+    p.blessing = BLESSING_THRESHOLD * 3;
+    t.room.submit(p.id, freeAnswers(t)[0]);
+    expect(p.lives).toBe(cap);
+    expect(p.blessing).toBe(BLESSING_THRESHOLD); // held, not lost
+    expect(t.eventsOf("blessed")).toHaveLength(0);
+
+    // Let that player run out of time on their next turn.
+    while (t.state().turn && current(t) !== p) answerTurns(t, 1);
+    vi.advanceTimersByTime(turnLength(t));
+    expect(t.eventsOf("timeout").at(-1)!.livesLeft).toBe(cap - 1);
+    expect(p.lives).toBe(cap); // Jirachi arrived straight away
+    expect(p.blessing).toBe(0);
+    expect(t.eventsOf("blessed")).toHaveLength(1);
+  });
+
+  it("starts every game with an empty bar", () => {
+    const t = setup();
+    const players = ["A", "B"].map((n) => t.room.join(n));
+    for (const p of players) p.blessing = 1234;
+    t.room.start(players[0].id);
+    expect(t.room.players.every((p) => p.blessing === 0)).toBe(true);
   });
 });
 

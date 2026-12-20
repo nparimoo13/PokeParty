@@ -21,6 +21,16 @@ export const MAX_PLAYERS = 8;
 export const MIN_TURN_SECONDS = 4;
 export const TURN_SHRINK_SECONDS = 0.5;
 export const REJOIN_GRACE_MS = 60_000;
+/** A prompt is cleared (and a new one starts) once every active player has this many correct answers on it. */
+export const ANSWERS_PER_PLAYER = 4;
+/**
+ * Jirachi's blessing: every correct answer fills the player's blessing bar by the points it scored (so
+ * rarer answers fill it faster). A full bar summons Jirachi, who grants one extra life. Answers are worth
+ * 100-300 points, so this takes dozens of answers: a reward for a long run of good (ideally rare) answers.
+ */
+export const BLESSING_THRESHOLD = 5000;
+/** Blessings can lift a player this many lives above the starting count. */
+export const MAX_BONUS_LIVES = 2;
 
 export const SETTING_LIMITS = {
   turnSeconds: { min: 5, max: 30 },
@@ -33,12 +43,14 @@ export const SETTING_LIMITS = {
  *  - casual: mostly right, sometimes typos, wrong guesses, or gives up
  *  - clumsy: every turn tries a wrong answer, a duplicate, then a typo'd correct one
  *  - sleepy: never answers (tests timeouts, heart loss, and elimination)
+ *  - picky:  skips every fresh prompt it is dealt, then plays like casual once a prompt is in play
  */
 export const BOT_KINDS = {
   whiz: { label: "Whiz", emoji: "⚡", blurb: "Fast and always right" },
   casual: { label: "Casual", emoji: "🙂", blurb: "Mostly right, sometimes slips" },
   clumsy: { label: "Clumsy", emoji: "🤪", blurb: "Wrong, duplicate, typo, then right" },
   sleepy: { label: "Sleepy", emoji: "😴", blurb: "Never answers (times out)" },
+  picky: { label: "Picky", emoji: "⏭️", blurb: "Skips fresh prompts (tests skipping)" },
 } as const;
 export type BotKind = keyof typeof BOT_KINDS;
 export const BOT_KIND_IDS = Object.keys(BOT_KINDS) as BotKind[];
@@ -52,6 +64,8 @@ export type PublicPlayer = {
   connected: boolean;
   lives: number;
   points: number;
+  /** Progress toward Jirachi's next blessing, 0..BLESSING_THRESHOLD. */
+  blessing: number;
   answers: number;
   eliminated: boolean;
 };
@@ -102,6 +116,8 @@ export type RoomState = {
   round: number;
   prompt: PublicPrompt | null;
   wall: WallEntry[];
+  /** Players who have skipped the current prompt. Skipping is only possible until someone answers it. */
+  skipped: string[];
   turn: { playerId: string; endsInMs: number; durationMs: number } | null;
   /** Countdown for intro / round-over interstitials. */
   phaseEndsInMs: number | null;
@@ -117,8 +133,15 @@ export type GameEvent =
   /** A timeout retires the prompt, so a few of its unclaimed answers can be revealed. */
   | { type: "timeout"; playerId: string; livesLeft: number; couldHaveSaid: string[] }
   | { type: "eliminated"; playerId: string }
+  /** The blessing bar filled: Jirachi grants this player an extra life. */
+  | { type: "blessed"; playerId: string; livesNow: number }
   | { type: "skipped"; playerId: string }
-  | { type: "exhausted" }
+  /** The prompt is done: everyone reached ANSWERS_PER_PLAYER, or the answer pool ran dry. */
+  | { type: "cleared"; reason: "quota" | "exhausted" }
+  /** A player skipped the fresh prompt; the turn passes on. */
+  | { type: "passed"; playerId: string }
+  /** Every player skipped it, so a new prompt is coming. */
+  | { type: "promptSkipped" }
   | { type: "typing"; playerId: string; text: string };
 
 export type Ack<T> = (res: ({ ok: true } & T) | { ok: false; error: string }) => void;
@@ -135,6 +158,7 @@ export interface ClientToServerEvents {
   startGame: (ack: Ack<object>) => void;
   submitAnswer: (p: { text: string }) => void;
   typing: (p: { text: string }) => void;
+  skipPrompt: () => void;
   playAgain: () => void;
 }
 

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Fredoka, Nunito, Pixelify_Sans } from "next/font/google";
+import { Attribution } from "@/components/Attribution";
 import "./globals.css";
 
 const display = Fredoka({ variable: "--font-fredoka", subsets: ["latin"], weight: ["500", "600", "700"] });
@@ -25,19 +26,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="flex min-h-full flex-col font-sans">
         <main className="mx-auto flex w-full max-w-xl flex-1 flex-col px-4 pb-4 pt-4 sm:pt-8">{children}</main>
         <footer className="mx-auto w-full max-w-xl px-4 pb-5 text-center text-[11px] leading-relaxed text-cream/45">
-          Fan-made, non-commercial. Pokémon data from{" "}
-          <a className="underline" href="https://pokeapi.co" target="_blank" rel="noreferrer">
-            PokéAPI
-          </a>
-          ; character, place and group data from{" "}
-          <a className="underline" href="https://bulbapedia.bulbagarden.net" target="_blank" rel="noreferrer">
-            Bulbapedia
-          </a>{" "}
-          (
-          <a className="underline" href="https://creativecommons.org/licenses/by-nc-sa/2.5/" target="_blank" rel="noreferrer">
-            CC BY-NC-SA 2.5
-          </a>
-          ). Pokémon is © Nintendo, Creatures Inc. and GAME FREAK inc. Not affiliated.
+          <Attribution />
         </footer>
       </body>
     </html>

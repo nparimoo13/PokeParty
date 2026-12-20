@@ -1,55 +1,68 @@
 "use client";
 
-import { memo, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import type { PublicPlayer } from "@/shared/protocol";
+import { memo, type CSSProperties, type ReactNode } from "react";
+import { useBoxSize } from "@/lib/useBoxSize";
+import { ANSWERS_PER_PLAYER, BLESSING_THRESHOLD, type PublicPlayer } from "@/shared/protocol";
 import { Hearts } from "../Hearts";
-import { ArenaSprite, BOSS_ID, PLAYER_ID } from "./ArenaSprite";
+import { ArenaSprite, BOSS_ID, JIRACHI_ID, PLAYER_ID } from "./ArenaSprite";
 
 export type Beam = { id: number; playerId: string };
 
-/**
- * The room is 4:3 on wider screens (matching /arena-bg.jpg) and squarer on phones, where a 4:3 room would be
- * tiny. All positions below are % of its width / height. The SVG viewBox is AR*100 x 100 so one unit is the
- * same length on both axes.
- */
-const LAYOUTS = {
-  wide: { ar: 4 / 3, ring: { cx: 50, cy: 56.5, rx: 35, ry: 26.5 }, boss: { x: 50, y: 52 }, bossW: 28, pill: 68 },
-  tall: { ar: 1, ring: { cx: 50, cy: 56, rx: 33, ry: 30 }, boss: { x: 50, y: 50 }, bossW: 34, pill: 69 },
-};
-type Layout = (typeof LAYOUTS)[keyof typeof LAYOUTS];
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
-function useWide() {
-  return useSyncExternalStore(
-    (cb) => {
-      const mq = window.matchMedia("(min-width: 768px)");
-      mq.addEventListener("change", cb);
-      return () => mq.removeEventListener("change", cb);
-    },
-    () => window.matchMedia("(min-width: 768px)").matches,
-    () => true,
-  );
+// /arena-bg.jpg is 4:3, and its rune circle is centred at (50%, 67%) of the image.
+const BG_AR = 4 / 3;
+const RUNE = { y: 0.67, w: 0.42 };
+
+/**
+ * Cover the screen with the background, zooming in a little if that lets the rune circle sit under
+ * the Gyarados (a plain "cover" would leave it too low on tall phone screens and too high on wide ones).
+ */
+function layoutBackground(W: number, H: number, floorY: number) {
+  // Fit the picture to the screen height, so the pillars, stairs and corner rocks all stay in
+  // frame. On wide screens the sides get a soft, dimmed extension (see the Stage markup); on
+  // narrow ones the middle of the picture is shown. A touch of zoom lets the rune circle sit
+  // nearer the Gyarados.
+  let best = { h: H, offY: 0, err: Infinity };
+  for (const zoom of [1, 1.05, 1.1]) {
+    const h = H * zoom;
+    const offY = clamp(floorY - RUNE.y * h, H - h, 0);
+    const err = Math.abs(offY + RUNE.y * h - floorY);
+    if (err < best.err) best = { h, offY, err };
+    if (err < 6) break;
+  }
+  const w = best.h * BG_AR;
+  return {
+    w,
+    h: best.h,
+    offX: (W - w) / 2,
+    offY: best.offY,
+    runeY: best.offY + RUNE.y * best.h,
+    runeW: RUNE.w * w,
+  };
 }
-const AVATAR_LIFT = 5; // aim at the Magikarp, not the pedestal's middle
 
 type Seat = { x: number; y: number };
 
 /** Seats players round an ellipse with the local player at the bottom. */
-function seatsFor(players: PublicPlayer[], me: string, RING: Layout["ring"]): Seat[] {
+function seatsFor(players: PublicPlayer[], me: string, cx: number, cy: number, rx: number, ry: number): Seat[] {
   const n = Math.max(players.length, 1);
   const myIdx = Math.max(0, players.findIndex((p) => p.id === me));
   return players.map((_, i) => {
     const a = Math.PI / 2 + ((i - myIdx) * 2 * Math.PI) / n;
-    return { x: RING.cx + RING.rx * Math.cos(a), y: RING.cy + RING.ry * Math.sin(a) };
+    return { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) };
   });
 }
 
 const BUBBLES = [
-  { left: 12, size: 6, delay: 0, dur: 11 },
-  { left: 27, size: 9, delay: 4, dur: 13 },
-  { left: 41, size: 5, delay: 7, dur: 10 },
-  { left: 58, size: 7, delay: 2, dur: 12 },
-  { left: 73, size: 10, delay: 5, dur: 14 },
-  { left: 88, size: 6, delay: 8, dur: 11 },
+  { left: 6, size: 6, delay: 0, dur: 13 },
+  { left: 16, size: 10, delay: 4, dur: 15 },
+  { left: 29, size: 5, delay: 7, dur: 12 },
+  { left: 43, size: 8, delay: 2, dur: 14 },
+  { left: 57, size: 5, delay: 9, dur: 13 },
+  { left: 68, size: 11, delay: 5, dur: 16 },
+  { left: 80, size: 6, delay: 11, dur: 12 },
+  { left: 92, size: 9, delay: 3, dur: 15 },
 ];
 
 function chargeColor(charge: number) {
@@ -73,7 +86,9 @@ const BRICKS: CSSProperties = {
 type PedestalProps = {
   player: PublicPlayer;
   seat: Seat;
-  width: number;
+  /** Pedestal width in px; everything on it scales from this. */
+  unit: number;
+  faceRight: boolean;
   isMe: boolean;
   active: boolean;
   charge: number;
@@ -81,14 +96,35 @@ type PedestalProps = {
   breaking: boolean;
   maxLives: number;
   index: number;
+  /** Correct answers this player has given to the current prompt. */
+  done: number;
+  /** They skipped the current prompt. */
+  skipped: boolean;
 };
 
-const Pedestal = memo(function Pedestal({ player: p, seat, width, isMe, active, charge, hit, breaking, maxLives, index }: PedestalProps) {
+const Pedestal = memo(function Pedestal({
+  player: p,
+  seat,
+  unit,
+  faceRight,
+  isMe,
+  active,
+  charge,
+  hit,
+  breaking,
+  maxLives,
+  index,
+  done,
+  skipped,
+}: PedestalProps) {
   const color = chargeColor(charge);
+  const nameSize = clamp(unit * 0.085, 10, 15);
+  const rowSize = clamp(unit * 0.07, 9, 13);
+  const pip = clamp(unit * 0.045, 4, 9);
   return (
     <div
       className="absolute -translate-x-1/2 -translate-y-1/2"
-      style={{ left: `${seat.x}%`, top: `${seat.y}%`, width: `${width}%`, zIndex: 10 + Math.round(seat.y / 12) }}
+      style={{ left: seat.x, top: seat.y, width: unit, zIndex: 10 + Math.round(seat.y / 40) }}
     >
       <div className={`flex flex-col items-center ${hit ? "animate-hit" : ""}`}>
         {/* The Magikarp */}
@@ -111,10 +147,10 @@ const Pedestal = memo(function Pedestal({ player: p, seat, width, isMe, active, 
             </svg>
           )}
           <div className={p.eliminated ? "h-full w-full animate-ko" : "h-full w-full animate-bob"} style={{ animationDelay: `${index * -0.7}s` }}>
-            <ArenaSprite id={PLAYER_ID} alt={p.nickname} fallback="🐟" className={`h-full w-full ${seat.x < 47 ? "-scale-x-100" : ""}`} />
+            <ArenaSprite id={PLAYER_ID} alt={p.nickname} fallback="🐟" className={`h-full w-full ${faceRight ? "-scale-x-100" : ""}`} />
           </div>
           {p.bot && (
-            <span className="absolute -right-2 top-0 z-10 text-[11px] md:text-sm" title={`${p.bot} bot`}>
+            <span className="absolute -right-[10%] top-0 z-10" style={{ fontSize: nameSize }} title={`${p.bot} bot`}>
               🤖
             </span>
           )}
@@ -129,18 +165,37 @@ const Pedestal = memo(function Pedestal({ player: p, seat, width, isMe, active, 
                 : "bg-gradient-to-b from-[#7fb5a0] via-[#468a80] to-[#2f6a6e]"
             }`}
           />
-          <div className={`-mt-px aspect-[5.2/1] w-full ${FRONT_FACE}`} style={BRICKS} />
+          <div className={`-mt-px flex aspect-[5.2/1] w-full items-center justify-center ${FRONT_FACE}`} style={{ ...BRICKS, gap: pip * 0.7 }}>
+            {skipped ? (
+              <span className="font-pixel font-semibold leading-none tracking-widest text-amber-300" style={{ fontSize: clamp(unit * 0.07, 8, 12) }}>
+                SKIP
+              </span>
+            ) : (
+              // One pip per answer needed to clear the prompt; they light up as the player scores.
+              Array.from({ length: ANSWERS_PER_PLAYER }, (_, i) => (
+                <span
+                  key={i}
+                  className={`rounded-full ${i < done ? "bg-cyan-200 shadow-[0_0_6px_#67e8f9]" : "bg-slate-300/30 ring-1 ring-black/30"}`}
+                  style={{ width: pip, height: pip }}
+                />
+              ))
+            )}
+          </div>
         </div>
 
         <p
-          className={`mt-0.5 w-[140%] truncate text-center font-pixel text-[10px] font-semibold leading-tight [text-shadow:0_1px_2px_#000,0_0_6px_#000] md:text-[13px] ${
+          className={`mt-0.5 w-[150%] truncate text-center font-pixel font-semibold leading-tight [text-shadow:0_1px_2px_#000,0_0_6px_#000] ${
             isMe ? "text-sun" : "text-white"
           }`}
+          style={{ fontSize: nameSize }}
         >
           {p.nickname}
           {!p.connected && !p.eliminated && " 📵"}
         </p>
-        <div className="flex h-4 items-center justify-center gap-1 whitespace-nowrap font-pixel text-[9px] text-slate-100/90 [text-shadow:0_1px_2px_#000] md:text-[11px]">
+        <div
+          className="flex items-center justify-center gap-1 whitespace-nowrap font-pixel leading-none text-slate-100/90 [text-shadow:0_1px_2px_#000]"
+          style={{ fontSize: rowSize, height: rowSize + 6 }}
+        >
           {p.eliminated ? (
             <span className="text-slate-300/70">fainted</span>
           ) : (
@@ -150,26 +205,93 @@ const Pedestal = memo(function Pedestal({ player: p, seat, width, isMe, active, 
             </>
           )}
         </div>
+        {/* Jirachi's blessing bar: fills with the points you score; when it's full you get a life. */}
+        <div
+          className={`mt-0.5 overflow-hidden rounded-full bg-black/55 ring-1 ring-black/40 ${p.eliminated ? "invisible" : ""}`}
+          style={{ width: unit * 0.6, height: clamp(unit * 0.045, 4, 7) }}
+          title={`Jirachi's blessing: ${p.blessing} / ${BLESSING_THRESHOLD}`}
+        >
+          <div
+            className={`h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-100 transition-[width] duration-500 ${p.blessing >= BLESSING_THRESHOLD ? "animate-pulse" : ""}`}
+            style={{ width: `${Math.min(100, (p.blessing / BLESSING_THRESHOLD) * 100)}%` }}
+          />
+        </div>
       </div>
     </div>
   );
 });
 
-/**
- * The room: Magikarp on stone pedestals round a Gyarados. The Gyarados locks onto whoever's turn it is,
- * charging up as their timer drains and, when time runs out, fires Hyper Beam at them.
- */
-export function Arena({
-  players,
-  me,
-  maxLives,
-  activeId,
-  charge,
-  beam,
-  breakingId,
-  center,
-  prompt,
-}: {
+const SPARKLES = [
+  { x: -0.55, y: -0.5, d: 0.0 },
+  { x: 0.5, y: -0.6, d: 0.15 },
+  { x: -0.7, y: 0.05, d: 0.3 },
+  { x: 0.72, y: 0.0, d: 0.1 },
+  { x: -0.3, y: -0.85, d: 0.4 },
+  { x: 0.25, y: -0.9, d: 0.25 },
+];
+
+/** Jirachi flies in, blesses the Magikarp with a glow of light, and drifts off. */
+function Blessing({ seat, unit, W }: { seat: Seat; unit: number; W: number }) {
+  const side = seat.x < W / 2 ? 1 : -1; // arrive from the nearer screen edge's opposite side
+  const px = seat.x;
+  const py = seat.y - unit * 0.3; // roughly the Magikarp
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[45]">
+      <div
+        className="absolute animate-bless-aura rounded-full"
+        style={{
+          left: px,
+          top: py,
+          width: unit * 1.7,
+          height: unit * 1.7,
+          background: "radial-gradient(circle, rgba(254,249,195,0.95), rgba(253,224,71,0.55) 40%, transparent 70%)",
+        }}
+      />
+      {SPARKLES.map((s, i) => (
+        <span
+          key={i}
+          className="absolute animate-sparkle text-yellow-100 [text-shadow:0_0_8px_#fde047]"
+          style={
+            {
+              left: px,
+              top: py,
+              fontSize: clamp(unit * 0.16, 12, 26),
+              animationDelay: `${0.5 + s.d}s`,
+              "--sx": `${s.x * unit}px`,
+              "--sy": `${s.y * unit}px`,
+            } as CSSProperties
+          }
+        >
+          ✦
+        </span>
+      ))}
+      <div
+        className="absolute animate-jirachi"
+        style={
+          {
+            left: px,
+            top: py - unit * 0.7,
+            width: unit * 0.7,
+            "--fx": `${side * unit * 2.4}px`,
+            "--fy": `${-unit * 1.6}px`,
+            "--tx": `${-side * unit * 2.4}px`,
+            "--ty": `${-unit * 1.8}px`,
+            filter: "drop-shadow(0 0 10px rgba(253,224,71,0.9))",
+          } as CSSProperties
+        }
+      >
+        <ArenaSprite id={JIRACHI_ID} alt="Jirachi" fallback="🌟" className="aspect-square w-full" />
+      </div>
+      <p
+        className="absolute animate-bless-rise whitespace-nowrap font-pixel font-semibold text-yellow-100 [text-shadow:0_0_8px_#f59e0b,0_2px_2px_#000]"
+        style={{ left: px, top: py - unit * 0.1, fontSize: clamp(unit * 0.13, 11, 20), animationDelay: "0.55s" }}
+      >
+        +1 ❤️
+      </p>
+    </div>
+  );
+}
+type StageProps = {
   players: PublicPlayer[];
   me: string;
   maxLives: number;
@@ -178,187 +300,252 @@ export function Arena({
   charge: number;
   beam: Beam | null;
   breakingId: string | null;
+  /** Jirachi is blessing this player right now. */
+  blessed?: { id: number; playerId: string } | null;
   /** Status readout under the Gyarados (whose turn, seconds left, ...). */
   center: ReactNode;
-  /** The prompt panel, overlaid on the top of the room on wider screens. */
-  prompt?: ReactNode;
-}) {
-  const wide = useWide();
-  const { ar: AR, ring, boss: BOSS, bossW, pill } = wide ? LAYOUTS.wide : LAYOUTS.tall;
-  const VIEW_W = 100 * AR;
-  const seats = seatsFor(players, me, ring);
+  /** Players who skipped the current prompt. */
+  skipped: string[];
+  /** Correct answers per player on the current prompt. */
+  counts: Record<string, number>;
+  insetTop: number;
+  insetBottom: number;
+};
+
+/**
+ * The whole screen is the room: Magikarp on stone pedestals round a Gyarados. The Gyarados locks onto
+ * whoever's turn it is, charging up as their timer drains and, when time runs out, fires Hyper Beam.
+ * `insetTop` / `insetBottom` reserve room for the HUD overlaid above and below the play area.
+ */
+export function Arena({ skipped = [], counts = {}, ...rest }: Omit<StageProps, "skipped" | "counts"> & Partial<Pick<StageProps, "skipped" | "counts">>) {
+  const [ref, { w: W, h: H }] = useBoxSize<HTMLDivElement>();
+  return (
+    <div ref={ref} className="pointer-events-none absolute inset-0 select-none overflow-hidden bg-[#04141f]">
+      {W > 0 && H > 0 && <Stage W={W} H={H} skipped={skipped} counts={counts} {...rest} />}
+    </div>
+  );
+}
+
+function Stage({
+  W,
+  H,
+  players,
+  me,
+  maxLives,
+  activeId,
+  charge,
+  beam,
+  breakingId,
+  blessed = null,
+  center,
+  skipped,
+  counts,
+  insetTop,
+  insetBottom,
+}: StageProps & { W: number; H: number }) {
+  // --- Geometry (all px, in screen coordinates) ---
+  const areaH = Math.max(220, H - insetTop - insetBottom);
+  const cx = W / 2;
+  const cy = insetTop + areaH / 2;
+  const crowded = players.length > 6;
+  const unit = clamp(Math.min(W * 0.17, areaH * 0.27) * (crowded ? 0.85 : 1), 52, 200);
+  const ry = Math.max(40, (areaH - unit * 1.3) / 2);
+  const rx = clamp(W / 2 - unit * 0.62, 40, ry * 2.4);
+  const seats = seatsFor(players, me, cx, cy, rx, ry);
+  const bossW = clamp(Math.min(W * 0.32, 2 * ry - unit * 1.1, areaH * 0.6), 90, 480);
+  const boss = { x: cx, y: cy - bossW * 0.04 };
+  const bg = layoutBackground(W, H, boss.y + bossW * 0.3);
+
+  // --- Who the Gyarados is looking at ---
   const idxOf = (id: string | null) => (id == null ? -1 : players.findIndex((p) => p.id === id));
   const aim = idxOf(beam?.playerId ?? activeId);
-  const target = aim >= 0 ? { x: seats[aim].x, y: seats[aim].y - AVATAR_LIFT } : null;
-  const pedestalWidth = wide ? (players.length > 6 ? 12.5 : 14.5) : players.length > 6 ? 14 : 17.5;
-
-  // The Gyarados leans toward its target as the charge builds, and faces it.
-  let lean = "translate(0%, 0%)";
+  const target = aim >= 0 ? { x: seats[aim].x, y: seats[aim].y - unit * 0.3 } : null;
+  let lean = "translate(0px, 0px)";
   let facing = 1; // the sprite faces left by default
   if (target) {
-    const dx = (target.x - BOSS.x) * AR;
-    const dy = target.y - BOSS.y;
+    const dx = target.x - boss.x;
+    const dy = target.y - boss.y;
     const len = Math.hypot(dx, dy) || 1;
-    const k = (activeId ? charge : 0.6) * 9;
-    lean = `translate(${(dx / len) * k}%, ${(dy / len) * k}%)`;
-    facing = dx > 4 ? -1 : 1;
+    const k = (activeId ? charge : 0.6) * bossW * 0.07;
+    lean = `translate(${(dx / len) * k}px, ${(dy / len) * k}px)`;
+    facing = dx > W * 0.01 ? -1 : 1;
   }
   const firing = beam != null;
   const bulge = firing ? 1.08 : 1 + charge * 0.06;
   const glow = activeId && !firing ? charge : 0;
   // The beam leaves from the mouth, which is on the side the Gyarados is facing.
-  const mouth = { x: BOSS.x - facing * 7, y: BOSS.y + 4 };
-  const u = (pct: number) => pct * AR; // % of width -> SVG units
+  const mouth = { x: boss.x - facing * bossW * 0.24, y: boss.y + bossW * 0.12 };
 
   return (
-    <div className="relative left-1/2 w-[min(96vw,60rem)] -translate-x-1/2">
+    <div className={`absolute inset-0 ${firing ? "animate-arena-shake" : ""}`}>
+      {/* Background */}
       <div
-        className={`relative w-full select-none overflow-hidden rounded-3xl border-2 border-teal-300/30 bg-[#04141f] bg-cover bg-center shadow-[0_0_40px_rgba(20,184,166,0.2)] ${
-          firing ? "animate-arena-shake" : ""
-        }`}
-        style={{ backgroundImage: "url(/arena-bg.jpg)", aspectRatio: AR }}
+        className="absolute inset-0 scale-110 bg-cover bg-center blur-3xl brightness-[.35] saturate-75"
+        style={{ backgroundImage: "url(/arena-bg.jpg)" }}
+      />
+      <div
+        className="absolute bg-no-repeat"
+        style={{
+          left: bg.offX,
+          top: bg.offY,
+          width: bg.w,
+          height: bg.h,
+          backgroundImage: "url(/arena-bg.jpg)",
+          backgroundSize: "100% 100%",
+          maskImage: "linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent)",
+          WebkitMaskImage: "linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent)",
+        }}
+      />
+      <div className="absolute inset-0" style={{ background: "radial-gradient(ellipse at 50% 50%, transparent 65%, rgba(0,8,16,0.35) 100%)" }} />
+      {BUBBLES.map((b, i) => (
+        <span
+          key={i}
+          className="absolute -bottom-4 animate-bubble rounded-full border border-cyan-100/40 bg-cyan-100/10"
+          style={{ left: `${b.left}%`, width: b.size, height: b.size, animationDelay: `${-b.delay}s`, animationDuration: `${b.dur}s` }}
+        />
+      ))}
+
+      {/* The rune circle on the floor heats up as the Gyarados charges. */}
+      <div
+        className="absolute z-[4] -translate-x-1/2 -translate-y-1/2 rounded-full mix-blend-screen transition-opacity duration-200"
+        style={{
+          left: cx,
+          top: bg.runeY,
+          width: bg.runeW * 1.05,
+          height: bg.runeW * 0.52,
+          opacity: glow === 0 ? 0.25 : 0.3 + glow * 0.7,
+          background:
+            glow === 0
+              ? "radial-gradient(ellipse, rgba(45,212,191,0.25), transparent 70%)"
+              : "radial-gradient(ellipse, rgba(251,146,60,0.75), rgba(239,68,68,0.35) 50%, transparent 72%)",
+        }}
+      />
+      <div
+        className="absolute z-[5] -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/40 blur-md"
+        style={{ left: cx, top: bg.runeY, width: bossW * 0.75, height: bossW * 0.18 }}
+      />
+
+      {/* Players */}
+      {players.map((p, i) => (
+        <Pedestal
+          key={p.id}
+          player={p}
+          seat={seats[i]}
+          unit={unit}
+          faceRight={seats[i].x < cx - 4}
+          isMe={p.id === me}
+          active={p.id === activeId && !firing}
+          charge={p.id === activeId ? charge : 0}
+          hit={beam?.playerId === p.id}
+          breaking={breakingId === p.id}
+          maxLives={maxLives}
+          index={i}
+          done={counts[p.id] ?? 0}
+          skipped={skipped.includes(p.id)}
+        />
+      ))}
+
+      {/* Charge glow behind the Gyarados */}
+      <div
+        className="absolute z-[21] aspect-square -translate-x-1/2 -translate-y-1/2 rounded-full transition-[width,opacity] duration-200"
+        style={{
+          left: boss.x,
+          top: boss.y,
+          width: bossW * (0.55 + glow * 0.9),
+          opacity: glow === 0 ? 0 : 0.15 + glow * 0.6,
+          background: "radial-gradient(circle, rgba(255,255,255,0.9) 0%, rgba(253,224,71,0.7) 22%, rgba(249,115,22,0.45) 50%, transparent 72%)",
+        }}
+      />
+
+      {/* The Gyarados */}
+      <div
+        className="absolute z-[22] aspect-square transition-transform duration-300 ease-out"
+        style={{ left: boss.x, top: boss.y, width: bossW, transform: `translate(-50%, -50%) ${lean} scale(${facing * bulge}, ${bulge})` }}
       >
-        {/* Soft vignette keeps the edges moody and the foreground readable. */}
-        <div className="pointer-events-none absolute inset-0" style={{ background: "radial-gradient(ellipse at 50% 55%, transparent 55%, rgba(0,8,16,0.55) 100%)" }} />
-        {BUBBLES.map((b, i) => (
-          <span
-            key={i}
-            className="pointer-events-none absolute -bottom-4 animate-bubble rounded-full border border-cyan-100/40 bg-cyan-100/10"
-            style={{ left: `${b.left}%`, width: b.size, height: b.size, animationDelay: `${-b.delay}s`, animationDuration: `${b.dur}s` }}
-          />
-        ))}
-
-        {/* The rune circle on the floor heats up as the Gyarados charges. */}
-        <div
-          className="pointer-events-none absolute z-[4] aspect-[1.75/1] w-[44%] -translate-x-1/2 -translate-y-1/2 rounded-full mix-blend-screen transition-opacity duration-200"
-          style={{
-            left: "50%",
-            top: "67%",
-            opacity: glow === 0 ? 0.25 : 0.3 + glow * 0.7,
-            background: glow === 0 ? "radial-gradient(ellipse, rgba(45,212,191,0.25), transparent 70%)" : "radial-gradient(ellipse, rgba(251,146,60,0.75), rgba(239,68,68,0.35) 50%, transparent 72%)",
-          }}
-        />
-        <div className="pointer-events-none absolute z-[5] aspect-[4/1] w-[22%] -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/40 blur-md" style={{ left: "50%", top: "66%" }} />
-
-        {/* Players */}
-        {players.map((p, i) => (
-          <Pedestal
-            key={p.id}
-            player={p}
-            seat={seats[i]}
-            width={pedestalWidth}
-            isMe={p.id === me}
-            active={p.id === activeId && !firing}
-            charge={p.id === activeId ? charge : 0}
-            hit={beam?.playerId === p.id}
-            breaking={breakingId === p.id}
-            maxLives={maxLives}
-            index={i}
-          />
-        ))}
-
-        {/* Charge glow behind the Gyarados */}
-        <div
-          className="pointer-events-none absolute z-[21] aspect-square -translate-x-1/2 -translate-y-1/2 rounded-full transition-[width,opacity] duration-200"
-          style={{
-            left: `${BOSS.x}%`,
-            top: `${BOSS.y}%`,
-            width: `${14 + glow * 26}%`,
-            opacity: glow === 0 ? 0 : 0.15 + glow * 0.6,
-            background: "radial-gradient(circle, rgba(255,255,255,0.9) 0%, rgba(253,224,71,0.7) 22%, rgba(249,115,22,0.45) 50%, transparent 72%)",
-          }}
-        />
-
-        {/* The Gyarados */}
-        <div
-          className="absolute z-[22] aspect-square transition-transform duration-300 ease-out"
-          style={{ left: `${BOSS.x}%`, top: `${BOSS.y}%`, width: `${bossW}%`, transform: `translate(-50%, -50%) ${lean} scale(${facing * bulge}, ${bulge})` }}
-        >
-          <div className={charge > 0.75 && activeId && !firing ? "animate-jitter" : ""}>
-            <div className="animate-bob" style={{ filter: `drop-shadow(0 0 ${3 + glow * 14}px rgba(251,146,60,${0.15 + glow * 0.7}))` }}>
-              <ArenaSprite id={BOSS_ID} alt="Gyarados" fallback="🐉" className="aspect-square w-full" />
-            </div>
+        <div className={charge > 0.75 && activeId && !firing ? "animate-jitter" : ""}>
+          <div className="animate-bob" style={{ filter: `drop-shadow(0 0 ${3 + glow * 14}px rgba(251,146,60,${0.15 + glow * 0.7}))` }}>
+            <ArenaSprite id={BOSS_ID} alt="Gyarados" fallback="🐉" className="aspect-square w-full" />
           </div>
         </div>
+      </div>
 
-        {/* Targeting line + Hyper Beam */}
-        <svg viewBox={`0 0 ${VIEW_W} 100`} className="pointer-events-none absolute inset-0 z-30 h-full w-full">
-          <defs>
-            <filter id="beam-glow" x="-50%" y="-50%" width="200%" height="200%">
-              <feGaussianBlur stdDeviation="1.6" />
-            </filter>
-          </defs>
-          {target && activeId && !firing && (
-            <line
-              x1={u(mouth.x)}
-              y1={mouth.y}
-              x2={u(target.x)}
-              y2={target.y}
-              stroke={chargeColor(charge)}
-              strokeWidth={0.5 + charge * 0.7}
-              strokeDasharray="2 3"
-              strokeLinecap="round"
-              opacity={0.3 + charge * 0.65}
-              className="animate-dash"
-            />
-          )}
-          {beam && target && (
-            <g key={beam.id}>
-              {[
-                { w: 8, c: "#fb923c", f: "url(#beam-glow)" },
-                { w: 4, c: "#fde047" },
-                { w: 1.6, c: "#ffffff" },
-              ].map((l, i) => (
-                <line
-                  key={i}
-                  x1={u(mouth.x)}
-                  y1={mouth.y}
-                  x2={u(target.x)}
-                  y2={target.y}
-                  stroke={l.c}
-                  strokeWidth={l.w}
-                  strokeLinecap="round"
-                  pathLength={1}
-                  strokeDasharray="1"
-                  filter={l.f}
-                  className="animate-beam"
-                />
-              ))}
-              <circle
-                cx={u(mouth.x)}
-                cy={mouth.y}
-                r="6"
-                fill="#fde047"
-                className="animate-muzzle"
-                style={{ transformBox: "fill-box", transformOrigin: "center" }}
-              />
-              <circle
-                cx={u(target.x)}
-                cy={target.y}
-                r="9"
-                fill="#ffffff"
-                className="animate-muzzle opacity-0"
-                style={{ transformBox: "fill-box", transformOrigin: "center", animationDelay: "0.15s", animationFillMode: "forwards" }}
-              />
-            </g>
-          )}
-        </svg>
-
-        {beam && target && (
-          <div
-            key={`flash-${beam.id}`}
-            className="pointer-events-none absolute inset-0 z-40 animate-flash"
-            style={{ background: `radial-gradient(circle at ${target.x}% ${target.y}%, rgba(255,255,255,0.95), rgba(251,146,60,0.5) 30%, transparent 62%)` }}
+      {/* Targeting line + Hyper Beam */}
+      <svg viewBox={`0 0 ${W} ${H}`} className="absolute inset-0 z-30 h-full w-full">
+        <defs>
+          <filter id="beam-glow" x="-50%" y="-50%" width="200%" height="200%">
+            <feGaussianBlur stdDeviation={unit * 0.07} />
+          </filter>
+        </defs>
+        {target && activeId && !firing && (
+          <line
+            x1={mouth.x}
+            y1={mouth.y}
+            x2={target.x}
+            y2={target.y}
+            stroke={chargeColor(charge)}
+            strokeWidth={2 + charge * 2.5}
+            strokeDasharray="8 12"
+            strokeLinecap="round"
+            opacity={0.3 + charge * 0.65}
+            className="animate-dash"
           />
         )}
+        {beam && target && (
+          <g key={beam.id}>
+            {[
+              { w: unit * 0.42, c: "#fb923c", f: "url(#beam-glow)" },
+              { w: unit * 0.21, c: "#fde047" },
+              { w: unit * 0.085, c: "#ffffff" },
+            ].map((l, i) => (
+              <line
+                key={i}
+                x1={mouth.x}
+                y1={mouth.y}
+                x2={target.x}
+                y2={target.y}
+                stroke={l.c}
+                strokeWidth={l.w}
+                strokeLinecap="round"
+                pathLength={1}
+                strokeDasharray="1"
+                filter={l.f}
+                className="animate-beam"
+              />
+            ))}
+            <circle
+              cx={mouth.x}
+              cy={mouth.y}
+              r={unit * 0.3}
+              fill="#fde047"
+              className="animate-muzzle"
+              style={{ transformBox: "fill-box", transformOrigin: "center" }}
+            />
+            <circle
+              cx={target.x}
+              cy={target.y}
+              r={unit * 0.45}
+              fill="#ffffff"
+              className="animate-muzzle opacity-0"
+              style={{ transformBox: "fill-box", transformOrigin: "center", animationDelay: "0.15s", animationFillMode: "forwards" }}
+            />
+          </g>
+        )}
+      </svg>
 
-        {/* Status readout */}
-        <div className="absolute left-1/2 z-[35] -translate-x-1/2 -translate-y-1/2" style={{ top: `${pill}%` }}>
-          {center}
-        </div>
+      {beam && target && (
+        <div
+          key={`flash-${beam.id}`}
+          className="absolute inset-0 z-40 animate-flash"
+          style={{ background: `radial-gradient(circle at ${target.x}px ${target.y}px, rgba(255,255,255,0.95), rgba(251,146,60,0.5) ${unit * 1.2}px, transparent ${unit * 3}px)` }}
+        />
+      )}
 
-        {/* Prompt, overlaid like a game HUD on wider screens (stacked above the room on phones). */}
-        {prompt && <div className="absolute left-[17%] right-[17%] top-[2.5%] z-50 hidden md:block">{prompt}</div>}
+      {/* Jirachi arrives to bless a player with an extra life. */}
+      {blessed && <Blessing key={blessed.id} seat={seats[Math.max(0, players.findIndex((p) => p.id === blessed.playerId))]} unit={unit} W={W} />}
+
+      {/* Status readout */}
+      <div className="absolute z-[35] -translate-x-1/2 -translate-y-1/2" style={{ left: cx, top: boss.y + bossW * 0.36 + 10 }}>
+        {center}
       </div>
     </div>
   );

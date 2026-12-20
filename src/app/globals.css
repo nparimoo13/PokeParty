@@ -38,6 +38,36 @@
   --animate-target: target-pulse 0.7s ease-in-out infinite;
   --animate-shimmer: shimmer 4s ease-in-out infinite;
   --animate-ko: ko 0.9s ease-in forwards;
+  --animate-jirachi: jirachi 2.8s ease-in-out both;
+  --animate-bless-aura: bless-aura 2.4s ease-out both;
+  --animate-sparkle: sparkle 1.6s ease-out both;
+  --animate-bless-rise: bless-rise 2s ease-out both;
+}
+
+/* Jirachi flies in, hovers over the blessed Magikarp, then drifts off. The --f* / --t* vars set the route. */
+@keyframes jirachi {
+  0% { transform: translate(-50%, -50%) translate(var(--fx), var(--fy)) scale(0.6); opacity: 0; }
+  22% { transform: translate(-50%, -50%) translate(0, 0) scale(1.05); opacity: 1; }
+  42%, 70% { transform: translate(-50%, -50%) translate(0, -8px) scale(1.12); opacity: 1; }
+  100% { transform: translate(-50%, -50%) translate(var(--tx), var(--ty)) scale(0.5); opacity: 0; }
+}
+
+@keyframes bless-aura {
+  0% { transform: translate(-50%, -50%) scale(0.3); opacity: 0; }
+  30% { transform: translate(-50%, -50%) scale(1); opacity: 0.95; }
+  100% { transform: translate(-50%, -50%) scale(1.7); opacity: 0; }
+}
+
+@keyframes sparkle {
+  0% { transform: translate(-50%, -50%) scale(0); opacity: 0; }
+  25% { opacity: 1; transform: translate(-50%, -50%) scale(1.1); }
+  100% { transform: translate(-50%, -50%) translate(var(--sx), var(--sy)) scale(0.3); opacity: 0; }
+}
+
+@keyframes bless-rise {
+  0% { transform: translate(-50%, 0); opacity: 0; }
+  20% { opacity: 1; }
+  100% { transform: translate(-50%, -60px); opacity: 0; }
 }
 
 @keyframes bob {
@@ -48,7 +78,7 @@
 @keyframes bubble {
   0% { transform: translateY(0) scale(0.8); opacity: 0; }
   12% { opacity: 0.55; }
-  100% { transform: translateY(-380px) scale(1.15); opacity: 0; }
+  100% { transform: translateY(-105vh) scale(1.15); opacity: 0; }
 }
 
 @keyframes dash {

@@ -7,6 +7,8 @@ const BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/p
 /** Every player is a Magikarp on a pedestal; Gyarados holds the middle of the room. */
 export const PLAYER_ID = 129;
 export const BOSS_ID = 130;
+/** Jirachi, who blesses players whose blessing bar fills. */
+export const JIRACHI_ID = 385;
 
 /**
  * An animated Gen-5 sprite, falling back to the static sprite and then an emoji.

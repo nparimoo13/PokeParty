@@ -104,7 +104,7 @@ export function Lobby({ state, me, actions, onLeave }: { state: TimedState; me: 
                   type="button"
                   disabled={state.players.length >= MAX_PLAYERS}
                   onClick={async () => setError(await actions.addBot(kind))}
-                  className="flex flex-col items-start rounded-xl bg-white/[0.06] px-3 py-2 text-left ring-1 ring-white/10 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="flex flex-col items-start rounded-xl bg-white/[0.06] px-3 py-2 text-left ring-1 [&:nth-child(odd):last-child]:col-span-2 ring-white/10 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <span className="text-sm font-bold">
                     {BOT_KINDS[kind].emoji} {BOT_KINDS[kind].label}

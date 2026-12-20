@@ -98,6 +98,7 @@ export function planTurn(kind: BotKind, ctx: BotContext): BotStep[] {
       say(right(), 500, 1400);
       break;
 
+    case "picky": // the skipping happens in Room; once a prompt is in play it answers like casual
     case "casual": {
       const roll = rng();
       if (roll >= 0.88) return []; // blanks and runs out the clock
