@@ -4,9 +4,9 @@ import { useState } from "react";
 
 const BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon";
 
-/** Player avatars, assigned by seat so every device agrees on who is who. */
-export const AVATAR_IDS = [25, 133, 1, 4, 7, 54, 175, 39, 94, 52];
-export const MAGIKARP_ID = 129;
+/** Every player is a Magikarp on a pedestal; Gyarados holds the middle of the room. */
+export const PLAYER_ID = 129;
+export const BOSS_ID = 130;
 
 /**
  * An animated Gen-5 sprite, falling back to the static sprite and then an emoji.

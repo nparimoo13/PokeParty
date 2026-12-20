@@ -139,6 +139,22 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
 
   const category = CATEGORIES.find((c) => c.id === prompt?.category)?.label;
 
+  const promptPanel = prompt ? (
+    <section
+      key={`round-${state.round}`}
+      className="animate-pop rounded-2xl border-2 border-teal-300/30 bg-[#06202c]/90 px-4 py-2.5 text-left shadow-[0_0_24px_rgba(45,212,191,0.2)] backdrop-blur-sm md:px-5 md:py-3"
+    >
+      <p className="font-pixel text-xs font-semibold uppercase tracking-[0.2em] text-pink-400 md:text-sm">
+        Prompt {state.round}
+        {category && <span className="text-teal-200/70"> · {category}</span>}
+      </p>
+      <h1 className="mt-1 font-pixel text-xl font-semibold leading-snug text-white md:text-2xl">{prompt.text}</h1>
+      <p className="mt-1.5 font-pixel text-xs text-teal-200/60">
+        ▼ {state.wall.length} of {prompt.total} found{prompt.scope ? ` · ${prompt.scope}` : ""} ▼
+      </p>
+    </section>
+  ) : null;
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between text-sm">
@@ -151,23 +167,11 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
         <MuteToggle />
       </div>
 
-      {prompt && (
-        <section
-          key={`round-${state.round}`}
-          className="animate-pop rounded-2xl border-2 border-teal-300/30 bg-[#06202c]/90 px-4 py-3 text-center shadow-[0_0_24px_rgba(45,212,191,0.15)]"
-        >
-          <p className="font-pixel text-xs font-semibold uppercase tracking-[0.2em] text-pink-400">
-            Prompt {state.round}
-            {category && <span className="text-teal-200/70"> · {category}</span>}
-          </p>
-          <h1 className="mt-1 font-pixel text-2xl font-semibold leading-snug text-white sm:text-3xl">{prompt.text}</h1>
-          <p className="mt-1.5 font-pixel text-xs text-teal-200/60">
-            ▼ {state.wall.length} of {prompt.total} found{prompt.scope ? ` · ${prompt.scope}` : ""} ▼
-          </p>
-        </section>
-      )}
+      {/* On phones the prompt sits above the room; from md up it is overlaid on it. */}
+      {promptPanel && <div className="md:hidden">{promptPanel}</div>}
 
       <Arena
+        prompt={promptPanel}
         players={state.players}
         me={me}
         maxLives={state.settings.lives}
@@ -177,7 +181,7 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
         breakingId={breakingId}
         center={
           <div
-            className={`min-w-[9rem] rounded-xl border bg-black/60 px-3 py-1 text-center font-pixel shadow-lg backdrop-blur-sm ${
+            className={`min-w-[7rem] rounded-xl md:min-w-[9rem] border bg-black/60 px-3 py-1 text-center font-pixel shadow-lg backdrop-blur-sm ${
               myTurn && state.phase === "turn" ? "border-sun/70" : "border-white/15"
             }`}
           >
