@@ -2,6 +2,9 @@ import type { AnswerDomain, PublicPrompt, RarityTier } from "./protocol";
 
 /** One answer per prompt, seven prompts, once a UTC day. */
 export const DAILY_PROMPT_COUNT = 7;
+/** Seconds on each prompt, same as Krillion's Daily Dive. */
+export const DAILY_TURN_SECONDS = 25;
+export const DAILY_TURN_MS = DAILY_TURN_SECONDS * 1000;
 
 export type DailyHit = {
   name: string;
@@ -11,13 +14,15 @@ export type DailyHit = {
   tier: RarityTier;
 };
 
-export type DailySlot = DailyHit | "skip";
+export type DailySlot = DailyHit | "skip" | "timeout";
 
 export type DailyProgress = {
   date: string;
   /** 0..7; 7 means the pack is done. */
   index: number;
   slots: (DailySlot | null)[];
+  /** Epoch ms when the current prompt's 25s fuse started. Null until they see it. */
+  fuseStartedAt: number | null;
 };
 
 export type DailyStreak = {
@@ -53,7 +58,26 @@ export function dateSeed(date: string): number {
 }
 
 export function emptyDailyProgress(date: string): DailyProgress {
-  return { date, index: 0, slots: Array.from({ length: DAILY_PROMPT_COUNT }, () => null) };
+  return { date, index: 0, slots: Array.from({ length: DAILY_PROMPT_COUNT }, () => null), fuseStartedAt: null };
+}
+
+export function dailyFuseRemainingMs(startedAt: number | null | undefined, now = Date.now()): number | null {
+  if (startedAt == null) return null;
+  return Math.max(0, startedAt + DAILY_TURN_MS - now);
+}
+
+/** Light the fuse the first time this prompt is shown. Later calls keep the original start. */
+export function withDailyFuse(progress: DailyProgress, now: number): DailyProgress {
+  if (progress.index >= DAILY_PROMPT_COUNT || progress.fuseStartedAt != null) return progress;
+  return { ...progress, fuseStartedAt: now };
+}
+
+/** Record a hit, skip, or timeout on the current prompt. Stale indexes (late guesses after a timeout) are ignored. */
+export function applyDailySlot(progress: DailyProgress, slot: DailySlot, atIndex: number): DailyProgress | null {
+  if (atIndex !== progress.index || atIndex >= DAILY_PROMPT_COUNT) return null;
+  const slots = [...progress.slots];
+  slots[atIndex] = slot;
+  return { date: progress.date, index: atIndex + 1, slots, fuseStartedAt: null };
 }
 
 export function emptyDailyStreak(): DailyStreak {
@@ -73,12 +97,16 @@ export function applyDailyStreak(streak: DailyStreak, date: string): DailyStreak
   return { current, best: Math.max(streak.best, current), lastDate: date };
 }
 
+export function isDailyHit(slot: DailySlot | null): slot is DailyHit {
+  return Boolean(slot) && slot !== "skip" && slot !== "timeout";
+}
+
 export function dailyHits(progress: DailyProgress): number {
-  return progress.slots.filter((s): s is DailyHit => Boolean(s) && s !== "skip").length;
+  return progress.slots.filter(isDailyHit).length;
 }
 
 export function dailyPoints(progress: DailyProgress): number {
-  return progress.slots.reduce((n, s) => n + (s && s !== "skip" ? s.points : 0), 0);
+  return progress.slots.reduce((n, s) => n + (isDailyHit(s) ? s.points : 0), 0);
 }
 
 const TIER_GLYPH: Record<RarityTier, string> = {
@@ -90,7 +118,7 @@ const TIER_GLYPH: Record<RarityTier, string> = {
 
 export function dailyShareText(progress: DailyProgress, streak: number): string {
   const row = progress.slots
-    .map((s) => (s === "skip" || s == null ? "⬛" : TIER_GLYPH[s.tier]))
+    .map((s) => (s === "skip" || s === "timeout" || s == null ? "⬛" : TIER_GLYPH[s.tier]))
     .join("");
   const fire = streak > 0 ? ` · 🔥 ${streak}` : "";
   return `PokéParty Daily ${progress.date}\n${dailyHits(progress)}/${DAILY_PROMPT_COUNT} · ${dailyPoints(progress)} pts${fire}\n${row}`;

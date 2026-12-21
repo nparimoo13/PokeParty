@@ -6,6 +6,7 @@ import { session, useStoredNickname } from "@/lib/session";
 import { unlockAudio } from "@/lib/sound";
 import { getSocket } from "@/lib/socket";
 import { normalizeRoomCode, sanitizeNickname } from "@/shared/protocol";
+import { MuteToggle } from "./MuteToggle";
 import { Ball, btn, card, input } from "./ui";
 
 const EXAMPLES = [
@@ -19,7 +20,7 @@ const EXAMPLES = [
 const HOW_TO = [
   {
     title: "Make a room, or join one",
-    body: "Pick a nickname and create a room, then send friends the 4-letter code. In the lobby, claim a Pokémon so friends can spot you. You need at least two trainers (a test bot counts). Click the link late and you watch this round, then sit automatically next lobby. Solo today? The Daily pack is seven prompts, no timer.",
+    body: "Pick a nickname and create a room, then send friends the 4-letter code. In the lobby, claim a Pokémon so friends can spot you. You need at least two trainers (a test bot counts). Click the link late and you watch this round, then sit automatically next lobby. Solo today? The Daily pack is seven prompts, 25 seconds each.",
   },
   {
     title: "The host starts the game",
@@ -82,7 +83,10 @@ export function HomeScreen({ children }: { children?: ReactNode }) {
 
   return (
     <div className="flex flex-1 flex-col gap-6">
-      <header className="flex flex-col items-center gap-3 pt-4 text-center">
+      <div className="flex justify-end">
+        <MuteToggle />
+      </div>
+      <header className="flex flex-col items-center gap-3 text-center">
         <Ball className="h-16 w-16 animate-float drop-shadow-[0_6px_0_rgba(0,0,0,0.25)]" />
         <h1 className="font-display text-5xl font-bold tracking-tight">
           Poké<span className="text-sun">Party</span>

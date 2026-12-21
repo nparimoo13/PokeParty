@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
+import { LOFI_TRACKS, nextLofiIndex, type LofiTrack } from "./lofi";
+import { NIGHT_LOFI } from "./nightLofi";
 import type { Phase } from "@/shared/protocol";
 
-/** Tiny synthesized SFX and beds (no audio files). Mute, volume, and prefers-reduced-motion. */
+/** Synthesized SFX plus a YouTube night-lofi bed (OGA MP3s as fallback). Mute, volume, prefers-reduced-motion. */
 
 const MUTE_KEY = "pokeparty:muted";
 const VOL_KEY = "pokeparty:volume";
@@ -127,6 +129,7 @@ type Graph = {
   master: GainNode;
   sfx: BiquadFilterNode;
   music: GainNode;
+  rain: GainNode;
 };
 
 let graph: Graph | null = null;
@@ -160,13 +163,17 @@ function ensureGraph(): Graph | null {
 
       const musicFilter = ctx.createBiquadFilter();
       musicFilter.type = "lowpass";
-      musicFilter.frequency.value = 1400;
-      musicFilter.Q.value = 0.45;
+      musicFilter.frequency.value = 2200;
+      musicFilter.Q.value = 0.4;
       const music = ctx.createGain();
       music.gain.value = 0;
       music.connect(musicFilter).connect(master);
 
-      graph = { ctx, master, sfx, music };
+      const rain = ctx.createGain();
+      rain.gain.value = 0;
+      rain.connect(master);
+
+      graph = { ctx, master, sfx, music, rain };
     }
     if (ctx.state === "suspended") void ctx.resume();
     return graph;
@@ -175,8 +182,11 @@ function ensureGraph(): Graph | null {
   }
 }
 
-/** Call from a click/tap so lobby music can start after navigation. */
+let gestured = false;
+
+/** Call from a click/tap so the city bed can start after navigation. */
 export function unlockAudio() {
+  gestured = true;
   ensureGraph();
 }
 
@@ -212,18 +222,28 @@ function play(notes: Note[]) {
   }
 }
 
-export type MusicBed = "lobby" | "tense";
+export type MusicBed = "city" | "tense";
+export type { LofiTrack };
+export { LOFI_TRACKS, NIGHT_LOFI };
 
-/** Original 8-bar town loop (~108 BPM). Not a Pokémon OST transcription. */
-export const LOBBY_BPM = 108;
-export const LOBBY_BARS = 8;
+export type NowPlaying = {
+  title: string;
+  artist: string;
+  page: string;
+  source: "youtube" | "lofi";
+};
+
+export type YouTubeBedPlayer = {
+  playVideo: () => void;
+  pauseVideo: () => void;
+  mute: () => void;
+  unMute: () => void;
+  setVolume: (n: number) => void;
+};
+
 /** Heartbeat ostinato under the last three seconds of a turn. */
 export const TENSE_BPM = 150;
 export const TENSE_BEATS = 2;
-
-export function lobbyLoopSeconds() {
-  return (60 / LOBBY_BPM) * 4 * LOBBY_BARS;
-}
 
 export function tenseLoopSeconds() {
   return (60 / TENSE_BPM) * TENSE_BEATS;
@@ -235,38 +255,47 @@ export function musicBedFor(opts: {
   reducedMotion: boolean;
 }): MusicBed | null {
   if (opts.reducedMotion) return null;
-  if (opts.phase === "lobby") return "lobby";
   if (opts.phase === "turn" && opts.secondsLeft != null && opts.secondsLeft > 0 && opts.secondsLeft <= 3) {
     return "tense";
   }
-  return null;
+  return "city";
 }
 
 // Notes (Hz). Kept low and mostly major-pentatonic so nothing clashes or shrieks.
 const N = {
   C2: 65.4,
+  D2: 73.4,
   E2: 82.4,
   F2: 87.3,
   G2: 98,
   A2: 110,
+  B2: 123.5,
   C3: 130.8,
+  D3: 146.8,
   E3: 164.8,
+  F3: 174.6,
   G3: 196,
   Ab3: 207.7,
   A3: 220,
+  B3: 246.9,
   C4: 262,
   D4: 294,
   Eb4: 311.1,
   E4: 330,
+  F4: 349.2,
   G4: 392,
   A4: 440,
+  B4: 493.9,
   C5: 523,
   D5: 587,
   E5: 659,
   G5: 784,
 };
 
-const MUSIC_GAIN = { lobby: 0.42, tense: 0.62 };
+const MUSIC_GAIN = { city: 0, tense: 0.62 };
+const RAIN_GAIN = { city: 0.14, tense: 0.06 };
+
+const holds: Record<MusicBed, number> = { city: 0, tense: 0 };
 
 let wantedBed: MusicBed | null = null;
 let playingBed: MusicBed | null = null;
@@ -274,6 +303,12 @@ let bedGen = 0;
 let bedTimer: number | null = null;
 let nextLoopAt = 0;
 let unlockArmed = false;
+let rainSource: AudioBufferSourceNode | null = null;
+let player: HTMLAudioElement | null = null;
+let trackIndex = 0;
+let ytPlayer: YouTubeBedPlayer | null = null;
+let ytFailed = false;
+const nowPlayingListeners = new Set<() => void>();
 
 function armUnlock() {
   if (unlockArmed || typeof window === "undefined") return;
@@ -296,6 +331,49 @@ function fadeMusic(level: number, seconds: number) {
   graph.music.gain.linearRampToValueAtTime(Math.max(0.0001, level), now + seconds);
 }
 
+function fadeRain(level: number, seconds: number) {
+  if (!graph) return;
+  const now = graph.ctx.currentTime;
+  graph.rain.gain.cancelScheduledValues(now);
+  graph.rain.gain.setValueAtTime(Math.max(0.0001, graph.rain.gain.value), now);
+  graph.rain.gain.linearRampToValueAtTime(Math.max(0.0001, level), now + seconds);
+}
+
+function fillBrown(data: Float32Array, step: number) {
+  let prev = 0;
+  for (let i = 0; i < data.length; i++) {
+    prev = (prev + (Math.random() * 2 - 1) * step) * 0.985;
+    data[i] = prev;
+  }
+}
+
+function ensureRain() {
+  const g = ensureGraph();
+  if (!g || rainSource) return;
+  const seconds = 4;
+  const rate = g.ctx.sampleRate;
+  const buf = g.ctx.createBuffer(2, Math.floor(rate * seconds), rate);
+  fillBrown(buf.getChannelData(0), 0.018);
+  fillBrown(buf.getChannelData(1), 0.02);
+  const src = g.ctx.createBufferSource();
+  src.buffer = buf;
+  src.loop = true;
+  const hp = g.ctx.createBiquadFilter();
+  hp.type = "highpass";
+  hp.frequency.value = 400;
+  const lp = g.ctx.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.value = 6800;
+  const peak = g.ctx.createBiquadFilter();
+  peak.type = "peaking";
+  peak.frequency.value = 2400;
+  peak.Q.value = 0.7;
+  peak.gain.value = 4;
+  src.connect(hp).connect(lp).connect(peak).connect(g.rain);
+  src.start();
+  rainSource = src;
+}
+
 function stopScheduler() {
   bedGen += 1;
   if (bedTimer != null) {
@@ -305,42 +383,154 @@ function stopScheduler() {
   playingBed = null;
 }
 
-function lobbyNotes(): Note[] {
-  const beat = 60 / LOBBY_BPM;
-  const notes: Note[] = [];
-  const melody = [
-    N.E4, N.G4, N.C5, N.G4, N.E5, N.D5, N.C5, N.G4, N.D4, N.E4, N.G4, N.A4, N.G4, N.E4, N.D4, N.C4, N.A4, N.C5, N.E5,
-    N.C5, N.A4, N.G4, N.E4, N.G4, N.D4, N.E4, N.G4, N.A4, N.G4, N.D5, N.E4, N.C4,
-  ];
-  melody.forEach((f, i) => {
-    notes.push({ f, at: i * beat, dur: beat * 0.82, type: "triangle", gain: 0.05, attack: 0.025 });
-  });
-  const bass: { f: number; at: number; beats: number }[] = [
-    { f: N.C2, at: 0, beats: 8 },
-    { f: N.G2, at: 8, beats: 8 },
-    { f: N.A2, at: 16, beats: 8 },
-    { f: N.F2, at: 24, beats: 4 },
-    { f: N.G2, at: 28, beats: 4 },
-  ];
-  for (const b of bass) {
-    notes.push({ f: b.f, at: b.at * beat, dur: b.beats * beat * 0.96, gain: 0.09, attack: 0.04 });
-    notes.push({ f: b.f * 2, at: b.at * beat, dur: b.beats * beat * 0.96, type: "triangle", gain: 0.03, attack: 0.05 });
+function resolveWanted(): MusicBed | null {
+  if (holds.tense > 0) return "tense";
+  if (holds.city > 0) return "city";
+  return null;
+}
+
+const YOUTUBE_NOW_PLAYING: NowPlaying = {
+  title: NIGHT_LOFI.title,
+  artist: NIGHT_LOFI.artist,
+  page: NIGHT_LOFI.page,
+  source: "youtube",
+};
+
+const LOFI_NOW_PLAYING: NowPlaying[] = LOFI_TRACKS.map((t) => ({
+  title: t.title,
+  artist: t.artist,
+  page: t.page,
+  source: "lofi" as const,
+}));
+
+export function getNowPlaying(): NowPlaying {
+  if (ytFailed) return LOFI_NOW_PLAYING[trackIndex]!;
+  return YOUTUBE_NOW_PLAYING;
+}
+
+export function useNowPlaying(): NowPlaying {
+  return useSyncExternalStore(
+    (cb) => {
+      nowPlayingListeners.add(cb);
+      return () => nowPlayingListeners.delete(cb);
+    },
+    getNowPlaying,
+    () => YOUTUBE_NOW_PLAYING,
+  );
+}
+
+export function youtubeBedFailed() {
+  return ytFailed;
+}
+
+export function useYouTubeBedFailed() {
+  return useSyncExternalStore(
+    (cb) => {
+      nowPlayingListeners.add(cb);
+      return () => nowPlayingListeners.delete(cb);
+    },
+    youtubeBedFailed,
+    () => false,
+  );
+}
+
+function notifyNowPlaying() {
+  nowPlayingListeners.forEach((l) => l());
+}
+
+/** Visible IFrame player from YouTubeRadio. Null on unmount; failYouTubeBed on error. */
+export function attachYouTubePlayer(p: YouTubeBedPlayer | null) {
+  ytPlayer = p;
+  if (p) {
+    ytFailed = false;
+    player?.pause();
   }
-  notes.push({ f: N.C3, at: 0, dur: beat * 8, type: "triangle", gain: 0.025, attack: 0.2 });
-  notes.push({ f: N.E3, at: 0, dur: beat * 8, type: "triangle", gain: 0.02, attack: 0.2 });
-  notes.push({ f: N.A2, at: beat * 16, dur: beat * 8, type: "triangle", gain: 0.025, attack: 0.2 });
-  notes.push({ f: N.C3, at: beat * 16, dur: beat * 8, type: "triangle", gain: 0.02, attack: 0.2 });
-  for (let i = 0; i < LOBBY_BARS * 4; i++) {
-    notes.push({
-      f: 880,
-      at: (i + 0.5) * beat,
-      dur: 0.04,
-      type: "triangle",
-      gain: i % 2 === 1 ? 0.016 : 0.01,
-      attack: 0.005,
-    });
+  notifyNowPlaying();
+  syncBedPlayback();
+}
+
+export function failYouTubeBed() {
+  ytPlayer = null;
+  ytFailed = true;
+  notifyNowPlaying();
+  syncBedPlayback();
+}
+
+function playlistVolume() {
+  if (isMuted() || getVolume() === 0) return 0;
+  const base = getVolume() * 0.5;
+  return wantedBed === "tense" ? base * 0.2 : base;
+}
+
+function youtubeVolume() {
+  if (isMuted() || getVolume() === 0) return 0;
+  const base = Math.round(getVolume() * 100);
+  return wantedBed === "tense" ? Math.round(base * 0.2) : base;
+}
+
+function ensurePlayer(): HTMLAudioElement | null {
+  if (typeof window === "undefined") return null;
+  if (player) return player;
+  player = new Audio(LOFI_TRACKS[trackIndex]!.src);
+  player.preload = "auto";
+  player.addEventListener("ended", () => skipLofiTrack(1));
+  return player;
+}
+
+export function skipLofiTrack(delta = 1) {
+  trackIndex = nextLofiIndex(trackIndex, delta);
+  notifyNowPlaying();
+  const p = ensurePlayer();
+  if (!p) return;
+  p.src = LOFI_TRACKS[trackIndex]!.src;
+  p.volume = playlistVolume();
+  if (playlistVolume() > 0 && wantedBed && !prefersReducedMotion()) {
+    void p.play().catch(() => armUnlock());
   }
-  return notes;
+}
+
+function syncYouTube() {
+  if (!ytPlayer) return false;
+  const vol = youtubeVolume();
+  const silent = vol === 0 || prefersReducedMotion() || !wantedBed;
+  try {
+    ytPlayer.setVolume(vol);
+    if (silent) {
+      ytPlayer.mute();
+      ytPlayer.pauseVideo();
+    } else if (gestured) {
+      ytPlayer.unMute();
+      ytPlayer.playVideo();
+    } else {
+      // Muted autoplay is allowed without a gesture; unmute on the first tap.
+      ytPlayer.mute();
+      ytPlayer.playVideo();
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function syncPlaylist() {
+  if (syncYouTube()) {
+    player?.pause();
+    return;
+  }
+  if (!ytFailed) {
+    player?.pause();
+    return;
+  }
+  const p = ensurePlayer();
+  if (!p) return;
+  const vol = playlistVolume();
+  p.volume = vol;
+  const silent = vol === 0 || prefersReducedMotion() || !wantedBed;
+  if (silent) {
+    p.pause();
+    return;
+  }
+  if (p.paused) void p.play().catch(() => armUnlock());
 }
 
 function tenseNotes(): Note[] {
@@ -360,8 +550,8 @@ function tenseNotes(): Note[] {
 
 function scheduleBed(id: MusicBed, t0: number) {
   const g = graph;
-  if (!g) return;
-  playOn(g.music, id === "lobby" ? lobbyNotes() : tenseNotes(), t0);
+  if (!g || id !== "tense") return;
+  playOn(g.music, tenseNotes(), t0);
 }
 
 function startScheduler(id: MusicBed) {
@@ -370,12 +560,18 @@ function startScheduler(id: MusicBed) {
     armUnlock();
     return;
   }
-  const loop = id === "lobby" ? lobbyLoopSeconds() : tenseLoopSeconds();
-  if (playingBed === id && bedTimer != null) return;
+  if (playingBed === id && (id === "city" || bedTimer != null)) {
+    fadeRain(RAIN_GAIN[id], 0.4);
+    fadeMusic(MUSIC_GAIN[id], 0.2);
+    return;
+  }
   stopScheduler();
   playingBed = id;
+  fadeRain(RAIN_GAIN[id], 0.4);
+  fadeMusic(MUSIC_GAIN[id], id === "tense" ? 0.08 : 0.25);
+  if (id !== "tense") return;
   const myGen = bedGen;
-  fadeMusic(MUSIC_GAIN[id], id === "tense" ? 0.08 : 0.22);
+  const loop = tenseLoopSeconds();
   nextLoopAt = g.ctx.currentTime + 0.02;
   const tick = () => {
     if (bedGen !== myGen || wantedBed !== id) return;
@@ -390,37 +586,50 @@ function startScheduler(id: MusicBed) {
 }
 
 function syncBedPlayback() {
+  wantedBed = resolveWanted();
   const silent = isMuted() || getVolume() === 0 || prefersReducedMotion() || !wantedBed;
+  document.documentElement.dataset.music = wantedBed ?? "";
+  if (!document.documentElement.dataset.music) delete document.documentElement.dataset.music;
   if (silent) {
     if (playingBed) fadeMusic(0.0001, 0.12);
+    fadeRain(0.0001, 0.2);
     stopScheduler();
+    syncPlaylist();
     return;
   }
+  fadeRain(0.0001, 0.2);
   startScheduler(wantedBed!);
+  syncPlaylist();
 }
 
 export function setMusicBed(bed: MusicBed | null) {
-  wantedBed = bed;
+  holds.city = 0;
+  holds.tense = 0;
+  if (bed) holds[bed] = 1;
   if (bed) armUnlock();
   if (!bed) {
     fadeMusic(0.0001, 0.16);
+    fadeRain(0.0001, 0.2);
     stopScheduler();
+    wantedBed = null;
+    syncPlaylist();
     return;
   }
   syncBedPlayback();
 }
 
-/** Drive a looping bed for as long as the component is mounted. */
+/** Drive a looping bed for as long as the component is mounted. Multiple callers stack. */
 export function useMusicBed(bed: MusicBed | null) {
   const reduced = useReducedMotion();
   const next = reduced ? null : bed;
   useEffect(() => {
-    setMusicBed(next);
-    if (next) document.documentElement.dataset.music = next;
-    else delete document.documentElement.dataset.music;
+    if (!next) return;
+    holds[next] += 1;
+    armUnlock();
+    syncBedPlayback();
     return () => {
-      setMusicBed(null);
-      delete document.documentElement.dataset.music;
+      holds[next] = Math.max(0, holds[next] - 1);
+      syncBedPlayback();
     };
   }, [next]);
 }

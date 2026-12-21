@@ -11,7 +11,7 @@ export function DailyCardFallback() {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-semibold">Daily pack</h2>
-          <p className="mt-0.5 text-sm text-cream/70">Seven prompts, no timer. Same seven for everyone today.</p>
+          <p className="mt-0.5 text-sm text-cream/70">Seven prompts, 25 seconds each. Same seven for everyone today.</p>
         </div>
         <p className="shrink-0 rounded-full bg-sun/15 px-3 py-1 text-sm font-bold text-sun ring-1 ring-sun/40">🔥 —</p>
       </div>
@@ -36,7 +36,7 @@ export function DailyCard({ today }: { today: string }) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-semibold">Daily pack</h2>
-          <p className="mt-0.5 text-sm text-cream/70">Seven prompts, no timer. Same seven for everyone today.</p>
+          <p className="mt-0.5 text-sm text-cream/70">Seven prompts, 25 seconds each. Same seven for everyone today.</p>
         </div>
         <p className="shrink-0 rounded-full bg-sun/15 px-3 py-1 text-sm font-bold text-sun ring-1 ring-sun/40">
           🔥 {save === null ? "—" : streak}

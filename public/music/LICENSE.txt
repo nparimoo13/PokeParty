@@ -1,0 +1,12 @@
+Lofi beds bundled with PokéParty. None of these are Pokémon music.
+
+Rainy City — TAD — CC-BY 4.0
+  https://opengameart.org/content/rainy-city
+
+Rainy Forest, Morning rain, Cat caffe, Florist — TAD — CC0
+  https://opengameart.org/content/lofi-compilation
+
+Chill lofi inspired — omfgdude — CC0
+  https://opengameart.org/content/chill-lofi-inspired
+
+Re-download with: python scripts/fetch-lofi.py

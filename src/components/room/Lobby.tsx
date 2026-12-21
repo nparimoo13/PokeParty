@@ -21,7 +21,6 @@ import {
 } from "@/shared/categories";
 import { MASCOTS, mascotById, type MascotId } from "@/shared/mascots";
 import { BOT_KIND_IDS, BOT_KINDS, MAX_PLAYERS, MIN_PLAYERS, SETTING_LIMITS } from "@/shared/protocol";
-import { useMusicBed } from "@/lib/sound";
 import { MuteToggle } from "../MuteToggle";
 import { btn, card } from "../ui";
 
@@ -65,7 +64,6 @@ export function Lobby({ state, me, actions, onLeave }: { state: TimedState; me: 
   const [linkCopied, setLinkCopied] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const [customizing, setCustomizing] = useState(false);
-  useMusicBed("lobby");
   const presetId = matchingHostPreset(s);
   const activePreset = HOST_PRESETS.find((p) => p.id === presetId);
 

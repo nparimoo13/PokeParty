@@ -135,11 +135,12 @@ claimed, never the answer list.
   (5000, a few dozen answers) Jirachi flies in and grants an extra life, up to `MAX_BONUS_LIVES`
   (2) above your starting hearts; the surplus carries over. At the cap the bar stays full and pays out
   as soon as you lose a life. Both numbers live in `src/shared/protocol.ts`; the logic is `Room.bless`.
-- **Sound:** synthesized — no audio files, and nothing from the games. Mute and a volume slider sit
-  in the corner. The lobby plays an original 8-bar loop; the last three seconds of a turn switch the
-  whole room onto a tense heartbeat bed (your own turn still ticks). `prefers-reduced-motion`
-  silences those loops (the CSS already collapses animation duration); one-shot SFX still follow
-  mute and volume.
+- **Sound:** beeps are still synthesized. The bed is HITO’s [Night lofi playlist](https://www.youtube.com/watch?v=cIZhlFIyJ_Y)
+  through the official YouTube player (visible mini embed, looping). If YouTube is blocked, it
+  falls back to royalty-free lofi in `public/music/` (TAD and omfgdude on OpenGameArt — CC0 / CC-BY 4.0).
+  Mute and volume sit in the corner. The last three seconds of a turn duck the mix for a tense
+  heartbeat. `prefers-reduced-motion` silences the bed; SFX still follow mute and volume. Browsers
+  start music after the first tap.
 - **The arena:** the whole screen is the ruin cave. Each player stands as a distinct Pokémon on a
   pedestal around a Gyarados (you're always at the bottom), with the prompt, answer box and answer wall floating over
   it. Seats are auto-assigned a unique mascot on join; anyone can swap in the lobby while that pick
@@ -159,8 +160,9 @@ claimed, never the answer list.
 
 ### Daily pack
 
-A solo, no-timer run of **seven Party prompts**, seeded from the UTC date so everyone gets the same
-pack. One answer each (or skip). Rarity scoring is the same engine, but it does not use live usage
+A solo run of **seven Party prompts**, 25 seconds each (same as Krillion's Daily Dive), seeded from
+the UTC date so everyone gets the same pack. One answer each (or skip / time out). Rarity scoring is
+the same engine, but it does not use live usage
 stats, so a given answer is worth the same points for everyone. The Next.js API (`/api/daily`)
 judges guesses; answer keys never leave the server. Progress and the home-screen streak live in
 `localStorage`. Finish the pack to keep the streak; miss a UTC day and it resets.

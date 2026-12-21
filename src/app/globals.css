@@ -285,13 +285,19 @@ body {
   }
 }
 
+@keyframes city-rain {
+  from { transform: translate3d(0, -12%, 0); }
+  to { transform: translate3d(0, 12%, 0); }
+}
+
 /* The neon city: dim and softly blurred so it reads as atmosphere, with the page's night colours
-   washed over it so cards and text stay easy to read. */
+   washed over it so cards and text stay easy to read. Rain streaks match the rainy-city bed. */
 .city-backdrop {
   position: fixed;
   inset: 0;
   z-index: -10;
   pointer-events: none;
+  overflow: hidden;
   background:
     radial-gradient(ellipse at 50% 38%, rgba(20, 16, 54, 0.1) 0%, rgba(20, 16, 54, 0.55) 100%),
     linear-gradient(180deg, rgba(20, 16, 54, 0.45) 0%, rgba(20, 16, 54, 0.15) 35%, rgba(14, 11, 40, 0.8) 100%),
@@ -299,4 +305,19 @@ body {
   opacity: 0.55;
   filter: saturate(0.85) blur(1.5px);
   transform: scale(1.03);
+}
+
+.city-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: -40% 0;
+  background-image: repeating-linear-gradient(
+    168deg,
+    transparent 0,
+    transparent 14px,
+    rgba(210, 230, 255, 0.11) 14px,
+    rgba(210, 230, 255, 0.11) 15px
+  );
+  opacity: 0.55;
+  animation: city-rain 0.7s linear infinite;
 }

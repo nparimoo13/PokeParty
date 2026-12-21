@@ -2,15 +2,21 @@ import { describe, expect, it } from "vitest";
 import { getDataset } from "../src/engine/dataset";
 import { buildDailyPack, guessDaily, publicDailyPack } from "../src/engine/daily";
 import {
+  applyDailySlot,
   applyDailyStreak,
   DAILY_PROMPT_COUNT,
+  DAILY_TURN_MS,
+  DAILY_TURN_SECONDS,
+  dailyFuseRemainingMs,
   dailyHits,
+  dailyPoints,
   dailyShareText,
   emptyDailyProgress,
   emptyDailyStreak,
   previousDateKey,
   utcDateKey,
   visibleStreak,
+  withDailyFuse,
 } from "../src/shared/daily";
 
 const ds = getDataset();
@@ -92,5 +98,40 @@ describe("share line", () => {
     expect(dailyShareText(p, 3)).toMatch(/1\/7/);
     expect(dailyShareText(p, 3)).toContain("🔥 3");
     expect(dailyShareText(p, 3)).toContain("⬜⬛");
+  });
+
+  it("treats a timeout like a miss", () => {
+    const p = emptyDailyProgress("2026-12-21");
+    p.slots[0] = "timeout";
+    p.index = 1;
+    expect(dailyHits(p)).toBe(0);
+    expect(dailyPoints(p)).toBe(0);
+    expect(dailyShareText(p, 0)).toContain("⬛");
+  });
+});
+
+describe("daily fuse", () => {
+  it("gives 25 seconds per prompt", () => {
+    expect(DAILY_TURN_SECONDS).toBe(25);
+    expect(DAILY_TURN_MS).toBe(25_000);
+    expect(dailyFuseRemainingMs(1000, 1000)).toBe(25_000);
+    expect(dailyFuseRemainingMs(1000, 26_000)).toBe(0);
+    expect(dailyFuseRemainingMs(null, 1000)).toBeNull();
+  });
+
+  it("lights the fuse once and keeps that start", () => {
+    const p = emptyDailyProgress("2026-12-21");
+    const lit = withDailyFuse(p, 5000);
+    expect(lit.fuseStartedAt).toBe(5000);
+    expect(withDailyFuse(lit, 9000).fuseStartedAt).toBe(5000);
+  });
+
+  it("records a timeout on the current prompt and ignores a late guess", () => {
+    const p = withDailyFuse(emptyDailyProgress("2026-12-21"), 1);
+    const timed = applyDailySlot(p, "timeout", 0);
+    expect(timed?.index).toBe(1);
+    expect(timed?.slots[0]).toBe("timeout");
+    expect(timed?.fuseStartedAt).toBeNull();
+    expect(applyDailySlot(timed!, { name: "Eevee", sprite: null, domain: "pokemon", points: 120, tier: "common" }, 0)).toBeNull();
   });
 });
