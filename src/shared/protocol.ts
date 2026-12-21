@@ -53,9 +53,9 @@ export const MISSES_PER_PROMPT = 2;
 /**
  * Jirachi's blessing: every correct answer fills the player's blessing bar by the points it scored (so
  * rarer answers fill it faster). A full bar summons Jirachi, who grants one extra life. Answers are worth
- * 100-300 points, so this takes dozens of answers: a reward for a long run of good (ideally rare) answers.
+ * 100-300 points, so this takes a couple of dozen commons or a shorter run of rares.
  */
-export const BLESSING_THRESHOLD = 5000;
+export const BLESSING_THRESHOLD = 3500;
 /** Blessings can lift a player this many lives above the starting count. */
 export const MAX_BONUS_LIVES = 2;
 

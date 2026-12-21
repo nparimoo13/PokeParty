@@ -132,7 +132,7 @@ claimed, never the answer list.
   without friends.
 - **Jirachi's blessing:** every player has a golden bar under their name that fills with the points
   each correct answer scores, so rare answers fill it fastest. When it reaches `BLESSING_THRESHOLD`
-  (5000, a few dozen answers) Jirachi flies in and grants an extra life, up to `MAX_BONUS_LIVES`
+  (3500, about twenty answers) Jirachi flies in and grants an extra life, up to `MAX_BONUS_LIVES`
   (2) above your starting hearts; the surplus carries over. At the cap the bar stays full and pays out
   as soon as you lose a life. Both numbers live in `src/shared/protocol.ts`; the logic is `Room.bless`.
 - **Sound:** beeps are still synthesized. The bed is HITO’s [Night lofi playlist](https://www.youtube.com/watch?v=cIZhlFIyJ_Y)
