@@ -212,3 +212,19 @@ body {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* The neon city: dim and softly blurred so it reads as atmosphere, with the page's night colours
+   washed over it so cards and text stay easy to read. */
+.city-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -10;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 50% 38%, rgba(20, 16, 54, 0.1) 0%, rgba(20, 16, 54, 0.55) 100%),
+    linear-gradient(180deg, rgba(20, 16, 54, 0.45) 0%, rgba(20, 16, 54, 0.15) 35%, rgba(14, 11, 40, 0.8) 100%),
+    url("/city-bg.jpg") center 30% / cover no-repeat;
+  opacity: 0.55;
+  filter: saturate(0.85) blur(1.5px);
+  transform: scale(1.03);
+}
