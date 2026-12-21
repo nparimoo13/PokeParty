@@ -2,11 +2,15 @@
 
 import { memo, type CSSProperties, type ReactNode } from "react";
 import { useBoxSize } from "@/lib/useBoxSize";
-import { ANSWERS_PER_PLAYER, BLESSING_THRESHOLD, type PublicPlayer } from "@/shared/protocol";
+import { BLESSING_THRESHOLD, type PublicPlayer } from "@/shared/protocol";
 import { Hearts } from "../Hearts";
-import { ArenaSprite, BOSS_ID, JIRACHI_ID, PLAYER_ID } from "./ArenaSprite";
+import { ArenaSprite, BOSS_ID, JIRACHI_ID, MascotSprite } from "./ArenaSprite";
 
 export type Beam = { id: number; playerId: string };
+export type UltraFlash = { id: number };
+
+/** How long the ULTRA stamp stays on the arena. Keep in sync with --animate-ultra-stamp. */
+export const ULTRA_FLASH_MS = 1050;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
@@ -44,12 +48,25 @@ function layoutBackground(W: number, H: number, floorY: number) {
 
 type Seat = { x: number; y: number };
 
-/** Seats players round an ellipse with the local player at the bottom. */
+// π/2 is 6 o'clock (the local player). With 2–3 seats a regular ellipse puts someone
+// at 12 o'clock, on the Gyarados; those rooms keep everyone on the front of the ring.
+const TWO_SEAT_SPREAD = (60 * Math.PI) / 180;
+const THREE_SEAT_DIP = (22 * Math.PI) / 180;
+
+function seatAngles(n: number): number[] {
+  if (n <= 1) return [Math.PI / 2];
+  if (n === 2) return [Math.PI / 2 + TWO_SEAT_SPREAD, Math.PI / 2 - TWO_SEAT_SPREAD];
+  if (n === 3) return [Math.PI / 2, Math.PI - THREE_SEAT_DIP, THREE_SEAT_DIP];
+  return Array.from({ length: n }, (_, i) => Math.PI / 2 + (i * 2 * Math.PI) / n);
+}
+
+/** Seats players round an ellipse with the local player at the bottom (or front-left in a duo). */
 function seatsFor(players: PublicPlayer[], me: string, cx: number, cy: number, rx: number, ry: number): Seat[] {
   const n = Math.max(players.length, 1);
   const myIdx = Math.max(0, players.findIndex((p) => p.id === me));
+  const angles = seatAngles(n);
   return players.map((_, i) => {
-    const a = Math.PI / 2 + ((i - myIdx) * 2 * Math.PI) / n;
+    const a = angles[(i - myIdx + n) % n];
     return { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) };
   });
 }
@@ -98,6 +115,8 @@ type PedestalProps = {
   index: number;
   /** Correct answers this player has given to the current prompt. */
   done: number;
+  /** How many correct answers this player needs on this prompt. */
+  needed: number;
   /** They skipped the current prompt. */
   skipped: boolean;
 };
@@ -115,19 +134,20 @@ const Pedestal = memo(function Pedestal({
   maxLives,
   index,
   done,
+  needed,
   skipped,
 }: PedestalProps) {
   const color = chargeColor(charge);
   const nameSize = clamp(unit * 0.085, 10, 15);
   const rowSize = clamp(unit * 0.07, 9, 13);
-  const pip = clamp(unit * 0.045, 4, 9);
+  const pip = isMe ? clamp(unit * 0.1, 10, 18) : clamp(unit * 0.045, 4, 9);
   return (
     <div
       className="absolute -translate-x-1/2 -translate-y-1/2"
       style={{ left: seat.x, top: seat.y, width: unit, zIndex: 10 + Math.round(seat.y / 40) }}
     >
       <div className={`flex flex-col items-center ${hit ? "animate-hit" : ""}`}>
-        {/* The Magikarp */}
+        {/* This player's guy — a unique Pokémon they claimed in the lobby. */}
         <div className={`relative z-10 -mb-[27%] aspect-square w-[62%] transition-transform duration-300 ${active ? "scale-110" : ""}`}>
           {active && (
             <svg viewBox="0 0 100 100" className="pointer-events-none absolute -inset-[10%] z-10 h-[120%] w-[120%] -rotate-90 animate-target">
@@ -147,7 +167,7 @@ const Pedestal = memo(function Pedestal({
             </svg>
           )}
           <div className={p.eliminated ? "h-full w-full animate-ko" : "h-full w-full animate-bob"} style={{ animationDelay: `${index * -0.7}s` }}>
-            <ArenaSprite id={PLAYER_ID} alt={p.nickname} fallback="🐟" className={`h-full w-full ${faceRight ? "-scale-x-100" : ""}`} />
+            <MascotSprite mascot={p.mascot} alt={p.nickname} faceRight={faceRight} className="h-full w-full" />
           </div>
           {p.bot && (
             <span className="absolute -right-[10%] top-0 z-10" style={{ fontSize: nameSize }} title={`${p.bot} bot`}>
@@ -165,17 +185,18 @@ const Pedestal = memo(function Pedestal({
                 : "bg-gradient-to-b from-[#7fb5a0] via-[#468a80] to-[#2f6a6e]"
             }`}
           />
-          <div className={`-mt-px flex aspect-[5.2/1] w-full items-center justify-center ${FRONT_FACE}`} style={{ ...BRICKS, gap: pip * 0.7 }}>
+          <div className={`-mt-px flex aspect-[5.2/1] w-full items-center justify-center ${FRONT_FACE}`} style={{ ...BRICKS, gap: pip * (isMe ? 0.45 : 0.7) }}>
             {skipped ? (
               <span className="font-pixel font-semibold leading-none tracking-widest text-amber-300" style={{ fontSize: clamp(unit * 0.07, 8, 12) }}>
                 SKIP
               </span>
             ) : (
               // One pip per answer needed to clear the prompt; they light up as the player scores.
-              Array.from({ length: ANSWERS_PER_PLAYER }, (_, i) => (
+              // Your own pips are much larger so you can read your progress at a glance.
+              Array.from({ length: needed }, (_, i) => (
                 <span
                   key={i}
-                  className={`rounded-full ${i < done ? "bg-cyan-200 shadow-[0_0_6px_#67e8f9]" : "bg-slate-300/30 ring-1 ring-black/30"}`}
+                  className={`rounded-full ${i < done ? "bg-cyan-200 shadow-[0_0_8px_#67e8f9]" : "bg-slate-300/30 ring-1 ring-black/30"}`}
                   style={{ width: pip, height: pip }}
                 />
               ))
@@ -300,6 +321,8 @@ type StageProps = {
   charge: number;
   beam: Beam | null;
   breakingId: string | null;
+  /** Someone just landed an ultra-rare: stamp ULTRA across the floor. */
+  ultra?: UltraFlash | null;
   /** Jirachi is blessing this player right now. */
   blessed?: { id: number; playerId: string } | null;
   /** Status readout under the Gyarados (whose turn, seconds left, ...). */
@@ -308,20 +331,27 @@ type StageProps = {
   skipped: string[];
   /** Correct answers per player on the current prompt. */
   counts: Record<string, number>;
+  /** Pips on each pedestal: how many answers this prompt asks of each player. */
+  needed: number;
   insetTop: number;
   insetBottom: number;
 };
 
 /**
- * The whole screen is the room: Magikarp on stone pedestals round a Gyarados. The Gyarados locks onto
+ * The whole screen is the room: each player's guy on a stone pedestal round a Gyarados. The Gyarados locks onto
  * whoever's turn it is, charging up as their timer drains and, when time runs out, fires Hyper Beam.
  * `insetTop` / `insetBottom` reserve room for the HUD overlaid above and below the play area.
  */
-export function Arena({ skipped = [], counts = {}, ...rest }: Omit<StageProps, "skipped" | "counts"> & Partial<Pick<StageProps, "skipped" | "counts">>) {
+export function Arena({
+  skipped = [],
+  counts = {},
+  needed = 4,
+  ...rest
+}: Omit<StageProps, "skipped" | "counts" | "needed"> & Partial<Pick<StageProps, "skipped" | "counts" | "needed">>) {
   const [ref, { w: W, h: H }] = useBoxSize<HTMLDivElement>();
   return (
     <div ref={ref} className="pointer-events-none absolute inset-0 select-none overflow-hidden bg-[#04141f]">
-      {W > 0 && H > 0 && <Stage W={W} H={H} skipped={skipped} counts={counts} {...rest} />}
+      {W > 0 && H > 0 && <Stage W={W} H={H} skipped={skipped} counts={counts} needed={needed} {...rest} />}
     </div>
   );
 }
@@ -336,10 +366,12 @@ function Stage({
   charge,
   beam,
   breakingId,
+  ultra = null,
   blessed = null,
   center,
   skipped,
   counts,
+  needed,
   insetTop,
   insetBottom,
 }: StageProps & { W: number; H: number }) {
@@ -347,25 +379,31 @@ function Stage({
   const areaH = Math.max(220, H - insetTop - insetBottom);
   const cx = W / 2;
   const cy = insetTop + areaH / 2;
-  const crowded = players.length > 6;
+  const n = players.length;
+  const sparse = n <= 3;
+  const crowded = n > 6;
   const unit = clamp(Math.min(W * 0.17, areaH * 0.24) * (crowded ? 0.85 : 1), 52, 200);
-  // The rune circle on the floor is the middle of the room: the Magikarp stand round it, every one
+  // The rune circle on the floor is the middle of the room: the players stand round it, every one
   // the same distance from the Gyarados, which hovers above the middle of the circle.
   const bg = layoutBackground(W, H, cy);
   const ryMax = Math.max(30, areaH / 2 - unit * 0.62);
   const rxMax = clamp(W / 2 - unit * 0.62, 40, 2000);
-  const ringRx = Math.min((bg.runeW / 2) * 1.05, rxMax);
-  const ringRy = Math.min(ringRx * 0.72, ryMax);
+  // 2–3 players: a wider, flatter ring so the side seats sit next to Gyarados, not on it.
+  const ringRx = Math.min((bg.runeW / 2) * (n <= 2 ? 1.34 : n === 3 ? 1.22 : 1.05), rxMax);
+  const ringRy = Math.min(ringRx * (sparse ? 0.58 : 0.72), ryMax);
   // With a big crowd, widen the ring (up to the edges of the play area) so the pedestals don't pile up.
   const perimeter = 2 * Math.PI * Math.sqrt((ringRx * ringRx + ringRy * ringRy) / 2);
-  const grow = Math.max(1, (players.length * unit * 0.95) / perimeter);
+  const grow = Math.max(1, (n * unit * 0.95) / perimeter);
   const rx = Math.min(ringRx * grow, rxMax);
   const ry = Math.min(ringRy * grow, ryMax);
   // Centre the ring on the painted circle, as far as the formation still fits between the HUD above and below.
   const ringY = clamp(bg.runeY, insetTop + ry + unit * 0.55 + 6, H - insetBottom - ry - unit * 0.64 - 2);
-  // A pedestal's stone top sits ~0.35 units below its Magikarp, so the Magikarp ring is centred on the Gyarados.
+  // A pedestal's stone top sits ~0.35 units below its Pokémon, so the player ring is centred on the Gyarados.
   const seats = seatsFor(players, me, cx, ringY + unit * 0.07, rx, ry);
-  const bossW = clamp(Math.min(W * 0.3, 2 * ry - unit * 1.45, areaH * 0.55), 70, 480);
+  const bossCap = sparse
+    ? Math.min(W * 0.24, rx * 1.05, ry * 1.7, areaH * 0.4)
+    : Math.min(W * 0.3, 2 * ry - unit * 1.45, areaH * 0.55);
+  const bossW = clamp(bossCap, 70, 480);
   // (The Gyarados art has some empty space above it, so nudge the sprite down to centre the creature itself.)
   const boss = { x: cx, y: ringY - unit * 0.35 + bossW * 0.12 };
   // --- Who the Gyarados is looking at ---
@@ -453,6 +491,7 @@ function Stage({
           maxLives={maxLives}
           index={i}
           done={counts[p.id] ?? 0}
+          needed={needed}
           skipped={skipped.includes(p.id)}
         />
       ))}
@@ -552,13 +591,34 @@ function Stage({
         />
       )}
 
+      {ultra && (
+        <div key={`ultra-${ultra.id}`} className="pointer-events-none absolute inset-0 z-[42]">
+          <div
+            className="absolute inset-0 animate-ultra-wash"
+            style={{
+              background:
+                "radial-gradient(circle at 50% 46%, rgba(255,243,176,0.88), rgba(255,203,61,0.45) 36%, rgba(255,140,0,0.18) 58%, transparent 72%)",
+            }}
+          />
+          <p
+            className="absolute left-1/2 top-[46%] animate-ultra-stamp font-display font-black uppercase tracking-[0.18em] text-sun [text-shadow:0_0_28px_#ffcb3d,0_4px_0_#b45309,0_10px_28px_#000]"
+            style={{ fontSize: "clamp(3.25rem, 16vw, 8.5rem)" }}
+          >
+            ULTRA
+          </p>
+        </div>
+      )}
+
       {/* Jirachi arrives to bless a player with an extra life. */}
       {blessed && <Blessing key={blessed.id} seat={seats[Math.max(0, players.findIndex((p) => p.id === blessed.playerId))]} unit={unit} W={W} />}
 
-      {/* Status readout: tucked into the bottom-left corner so it never covers the Magikarp or Gyarados. */}
+      {/* Status readout: bottom-left in a crowd; in a duo the 6 o'clock slot is empty, so sit it there. */}
       <div
         className="absolute z-[35] -translate-x-1/2 -translate-y-1/2"
-        style={{ left: clamp(W * 0.2, 70, 300), top: Math.max(insetTop + 40, H - insetBottom - 30) }}
+        style={{
+          left: n === 2 ? W / 2 : clamp(W * 0.2, 70, 300),
+          top: Math.max(insetTop + 40, H - insetBottom - 30),
+        }}
       >
         {center}
       </div>

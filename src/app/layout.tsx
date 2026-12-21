@@ -17,17 +17,22 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
+  viewportFit: "cover",
+  // Keep the layout viewport stable; GameView follows visualViewport so the input stays above the keyboard.
+  interactiveWidget: "resizes-visual",
   themeColor: "#2a2660",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${display.variable} ${body.variable} ${pixel.variable} h-full antialiased`}>
-      <body className="flex min-h-full flex-col font-sans">
+    <html lang="en" className={`${display.variable} ${body.variable} ${pixel.variable} h-dvh antialiased`}>
+      <body className="flex min-h-dvh flex-col font-sans">
         {/* A faded neon Pokémon city behind the home, lobby and results screens (the arena covers it). */}
         <div aria-hidden className="city-backdrop" />
-        <main className="mx-auto flex w-full max-w-xl flex-1 flex-col px-4 pb-4 pt-4 sm:pt-8">{children}</main>
-        <footer className="mx-auto w-full max-w-xl px-4 pb-5 text-center text-[11px] leading-relaxed text-cream/45">
+        <main className="mx-auto flex w-full max-w-xl flex-1 flex-col px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] sm:pt-8">
+          {children}
+        </main>
+        <footer className="mx-auto w-full max-w-xl px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-center text-[10px] leading-tight text-cream/45">
           <Attribution />
         </footer>
       </body>

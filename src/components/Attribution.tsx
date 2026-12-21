@@ -1,4 +1,4 @@
-/** Data attribution and disclaimer. Shown in the page footer, and inside the full-screen game view. */
+/** Data attribution and disclaimer. One copy, in the site footer (the arena overlay hides it). */
 export function Attribution({ className = "" }: { className?: string }) {
   return (
     <p className={className}>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use, useState } from "react";
 import { session, useStoredNickname } from "@/lib/session";
+import { unlockAudio } from "@/lib/sound";
 import { useRoom } from "@/lib/useRoom";
 import { normalizeRoomCode, sanitizeNickname } from "@/shared/protocol";
 import { Ball, btn, card, input } from "../ui";
@@ -83,6 +84,7 @@ function NameForm({ code }: { code: string }) {
         className={`${card} flex w-full max-w-sm flex-col gap-4 p-6`}
         onSubmit={(e) => {
           e.preventDefault();
+          unlockAudio();
           if (clean) session.setNickname(clean);
         }}
       >

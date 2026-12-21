@@ -155,12 +155,12 @@ export function AnswerInput({
           autoCapitalize="none"
           spellCheck={false}
           enterKeyHint={myTurn ? "send" : "done"}
-          className={`min-w-0 flex-1 rounded-2xl px-4 py-4 text-lg font-semibold outline-none ring-4 transition placeholder:text-ink/35 disabled:bg-white/10 disabled:text-cream/50 disabled:placeholder:text-cream/40 ${
+          className={`min-w-0 flex-1 rounded-2xl px-4 py-4 text-lg font-semibold outline-none ring-4 placeholder:text-ink/35 disabled:bg-white/10 disabled:text-cream/50 disabled:placeholder:text-cream/40 ${
             myTurn
-              ? "bg-white text-ink ring-sun/0 focus:ring-sun/70"
+              ? "animate-turn-ring bg-white text-ink ring-sun/80"
               : queued
                 ? "bg-white text-ink ring-leaf/70"
-                : "bg-white/90 text-ink ring-sky/0 focus:ring-sky/50"
+                : "bg-white/90 text-ink ring-sky/0 transition focus:ring-sky/50"
           }`}
         />
         <button

@@ -11,12 +11,13 @@ import {
   type CategoryId,
 } from "../src/shared/categories";
 import {
-  ANSWERS_PER_PLAYER,
+  promptQuota,
   BLESSING_THRESHOLD,
   MISSES_PER_PROMPT,
   DEFAULT_SETTINGS,
   MAX_BONUS_LIVES,
   MAX_PLAYERS,
+  MAX_SPECTATORS,
   MIN_PLAYERS,
   REJOIN_GRACE_MS,
   SETTING_LIMITS,
@@ -30,6 +31,7 @@ import {
   type Settings,
   type WallEntry,
 } from "../src/shared/protocol";
+import { claimMascot, isMascotId, type MascotId } from "../src/shared/mascots";
 import { BOT_NAMES, planTurn } from "./bots";
 import type { UsageStore } from "./usage";
 
@@ -67,6 +69,15 @@ type Player = PublicPlayer & {
   left: boolean;
 };
 
+type Spectator = {
+  id: string;
+  token: string;
+  nickname: string;
+  connected: boolean;
+  disconnectedAt: number | null;
+  graceTimer: ReturnType<typeof setTimeout> | null;
+};
+
 type Deps = { ds: Dataset; io: RoomIO; usage?: UsageStore; rng?: () => number };
 
 const clamp = (n: unknown, lo: number, hi: number, fallback: number) =>
@@ -74,6 +85,7 @@ const clamp = (n: unknown, lo: number, hi: number, fallback: number) =>
 
 export class Room {
   readonly players: Player[] = [];
+  readonly spectators: Spectator[] = [];
   hostId = "";
   phase: Phase = "lobby";
   settings: Settings = structuredClone(DEFAULT_SETTINGS);
@@ -101,6 +113,8 @@ export class Room {
   private recentPrompts: string[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private results: GameResults | null = null;
+  /** Who asked for a rematch on the results screen. */
+  private rematchAsks = new Set<string>();
   /** Bumped for every turn so a bot's queued steps can tell they've gone stale. */
   private turnSeq = 0;
   private botTimers: ReturnType<typeof setTimeout>[] = [];
@@ -116,47 +130,86 @@ export class Room {
    * Join or rejoin. A matching token always reattaches; otherwise a disconnected player
    * with the same nickname can reclaim their seat during the grace period.
    */
-  join(rawNickname: string, token?: string): Player {
+  join(rawNickname: string, token?: string, preferredMascot?: string): Player | Spectator {
     const nickname = sanitizeNickname(rawNickname);
-    let player = token ? this.players.find((p) => p.token === token && !p.left) : undefined;
-    if (!player) {
-      if (!nickname) throw new RoomError("Pick a nickname first.");
-      const same = this.players.find((p) => !p.left && p.nickname.toLowerCase() === nickname.toLowerCase());
-      if (same?.connected) throw new RoomError("That nickname is taken in this room.");
-      player = same;
+    const byToken = token
+      ? (this.players.find((p) => p.token === token && !p.left) ?? this.spectators.find((s) => s.token === token))
+      : undefined;
+    if (byToken) {
+      this.markConnected(byToken);
+      return byToken;
     }
-    if (player) {
-      this.markConnected(player);
+    if (!nickname) throw new RoomError("Pick a nickname first.");
+
+    const samePlayer = this.players.find((p) => p.nickname.toLowerCase() === nickname.toLowerCase());
+    if (samePlayer && !samePlayer.left) {
+      if (samePlayer.connected) throw new RoomError("That nickname is taken in this room.");
+      this.markConnected(samePlayer);
+      return samePlayer;
+    }
+    if (samePlayer?.left) throw new RoomError("That nickname is taken in this room.");
+
+    const sameSpec = this.spectators.find((s) => s.nickname.toLowerCase() === nickname.toLowerCase());
+    if (sameSpec) {
+      if (sameSpec.connected) throw new RoomError("That nickname is taken in this room.");
+      this.markConnected(sameSpec);
+      return sameSpec;
+    }
+
+    if (this.phase === "lobby") {
+      if (this.players.length >= MAX_PLAYERS) throw new RoomError(`This room is full (${MAX_PLAYERS} players).`);
+      const player: Player = {
+        id: randomBytes(6).toString("hex"),
+        token: randomBytes(16).toString("hex"),
+        nickname,
+        bot: null,
+        mascot: this.nextMascot(preferredMascot),
+        ready: !this.hostId,
+        connected: true,
+        lives: this.settings.lives,
+        points: 0,
+        blessing: 0,
+        answers: 0,
+        eliminated: false,
+        disconnectedAt: null,
+        graceTimer: null,
+        eliminatedOrder: null,
+        best: null,
+        lastSubmitAt: 0,
+        left: false,
+      };
+      this.players.push(player);
+      if (!this.hostId) this.hostId = player.id;
+      this.changed();
       return player;
     }
-    if (this.phase !== "lobby") throw new RoomError("A game is already running. Wait for the next one!");
-    if (this.players.length >= MAX_PLAYERS) throw new RoomError(`This room is full (${MAX_PLAYERS} players).`);
 
-    player = {
+    if (this.spectators.length >= MAX_SPECTATORS) {
+      throw new RoomError("This game is packed. Hang on and join the next lobby.");
+    }
+    const spectator: Spectator = {
       id: randomBytes(6).toString("hex"),
       token: randomBytes(16).toString("hex"),
       nickname,
-      bot: null,
       connected: true,
-      lives: this.settings.lives,
-      points: 0,
-      blessing: 0,
-      answers: 0,
-      eliminated: false,
       disconnectedAt: null,
       graceTimer: null,
-      eliminatedOrder: null,
-      best: null,
-      lastSubmitAt: 0,
-      left: false,
     };
-    this.players.push(player);
-    if (!this.hostId) this.hostId = player.id;
+    this.spectators.push(spectator);
     this.changed();
-    return player;
+    return spectator;
   }
 
   disconnect(playerId: string) {
+    const spec = this.spectators.find((s) => s.id === playerId);
+    if (spec) {
+      if (!spec.connected) return;
+      spec.connected = false;
+      spec.disconnectedAt = Date.now();
+      spec.graceTimer = setTimeout(() => this.remove(spec.id), REJOIN_GRACE_MS);
+      this.changed();
+      return;
+    }
     const p = this.player(playerId);
     if (!p || !p.connected) return;
     p.connected = false;
@@ -174,6 +227,15 @@ export class Room {
 
   /** Leave for good (explicit leave, or the rejoin window ran out). */
   remove(playerId: string) {
+    const specIdx = this.spectators.findIndex((s) => s.id === playerId);
+    if (specIdx >= 0) {
+      const spec = this.spectators[specIdx];
+      if (spec.graceTimer) clearTimeout(spec.graceTimer);
+      this.spectators.splice(specIdx, 1);
+      this.rematchAsks.delete(playerId);
+      this.changed();
+      return;
+    }
     const idx = this.players.findIndex((p) => p.id === playerId);
     if (idx < 0) return;
     const p = this.players[idx];
@@ -183,6 +245,7 @@ export class Room {
 
     if (this.phase === "lobby" || this.phase === "gameOver") {
       this.players.splice(idx, 1);
+      this.rematchAsks.delete(playerId);
     } else {
       p.left = true;
       if (!p.eliminated) {
@@ -200,12 +263,13 @@ export class Room {
       }
       if (this.checkGameOver()) return;
     }
+    if (this.phase === "lobby") this.promoteSpectators();
     this.changed();
   }
 
-  /** Bots don't count: a room with only bots in it is an abandoned room. */
+  /** Bots don't count: a room with only bots in it is an abandoned room. Spectators still occupy it. */
   isEmpty() {
-    return !this.players.some((p) => !p.bot);
+    return !this.players.some((p) => !p.bot) && this.spectators.length === 0;
   }
 
   /** Everyone who can take a turn right now, bots included. */
@@ -234,6 +298,8 @@ export class Room {
       token: randomBytes(16).toString("hex"),
       nickname,
       bot: kind,
+      mascot: this.nextMascot(),
+      ready: true,
       connected: true,
       lives: this.settings.lives,
       points: 0,
@@ -255,6 +321,34 @@ export class Room {
     const idx = this.players.findIndex((p) => p.id === botId && p.bot);
     if (idx < 0) return;
     this.players.splice(idx, 1);
+    this.changed();
+  }
+
+  /** Lobby only: mark yourself ready (or not) so the host can see checkmarks. */
+  setReady(by: string, ready: boolean) {
+    if (this.phase !== "lobby") throw new RoomError("Ready-up is for the lobby.");
+    if (this.spectators.some((s) => s.id === by)) {
+      throw new RoomError("You're watching. You'll sit when a seat opens.");
+    }
+    const p = this.player(by);
+    if (!p) throw new RoomError("You're not in this room.");
+    const next = Boolean(ready);
+    if (p.ready === next) return;
+    p.ready = next;
+    this.changed();
+  }
+
+  /** Claim a free party Pokémon. Lobby only — once the game starts, that’s your guy. */
+  setMascot(by: string, raw: string) {
+    if (this.phase !== "lobby") throw new RoomError("You can pick a guy in the lobby.");
+    if (!isMascotId(raw)) throw new RoomError("That's not a party Pokémon.");
+    const p = this.player(by);
+    if (!p) throw new RoomError("You're not in this room.");
+    if (p.mascot === raw) return;
+    if (this.players.some((o) => o.id !== by && o.mascot === raw)) {
+      throw new RoomError("Someone already claimed that one.");
+    }
+    p.mascot = raw;
     this.changed();
   }
 
@@ -304,8 +398,18 @@ export class Room {
   playAgain(by: string) {
     if (by !== this.hostId || this.phase !== "gameOver") return;
     for (const p of [...this.players]) if (!p.connected) this.remove(p.id);
+    for (const s of [...this.spectators]) if (!s.connected) this.remove(s.id);
     for (const p of this.players) {
-      Object.assign(p, { lives: this.settings.lives, points: 0, blessing: 0, answers: 0, eliminated: false, eliminatedOrder: null, best: null });
+      Object.assign(p, {
+        lives: this.settings.lives,
+        points: 0,
+        blessing: 0,
+        answers: 0,
+        eliminated: false,
+        eliminatedOrder: null,
+        best: null,
+        ready: Boolean(p.bot) || p.id === this.hostId,
+      });
     }
     this.phase = "lobby";
     this.prompt = null;
@@ -313,6 +417,20 @@ export class Room {
     this.used.clear();
     this.results = null;
     this.round = 0;
+    this.rematchAsks.clear();
+    this.promoteSpectators();
+    this.changed();
+  }
+
+  /** Results only: guests (and spectators) ping the host instead of waiting in silence. */
+  askRematch(by: string) {
+    if (this.phase !== "gameOver") throw new RoomError("Ask for a rematch after the match.");
+    if (by === this.hostId) throw new RoomError("You're the host — hit Play again.");
+    const member = this.getMember(by);
+    if (!member) throw new RoomError("You're not in this room.");
+    if ("bot" in member && member.bot) return;
+    if (this.rematchAsks.has(by)) return;
+    this.rematchAsks.add(by);
     this.changed();
   }
 
@@ -474,13 +592,23 @@ export class Room {
     return this.players.filter((p) => !p.eliminated && p.connected);
   }
 
-  /** Has every active player given ANSWERS_PER_PLAYER correct answers to this prompt? */
+  private quota() {
+    return promptQuota(this.prompt?.key.answers.size ?? 0, this.eligible().length);
+  }
+
+  /**
+   * The prompt is done if ~60% of its answers are on the wall, or every active player has hit
+   * their (pool-scaled) personal quota.
+   */
   private quotaMet() {
     const who = this.eligible();
-    if (!who.length || this.wall.length < ANSWERS_PER_PLAYER) return false;
+    if (!who.length || !this.prompt) return false;
+    const { perPlayer, poolTarget } = this.quota();
+    if (this.wall.length >= poolTarget) return true;
+    if (this.wall.length < perPlayer) return false;
     const counts = new Map<string, number>();
     for (const w of this.wall) counts.set(w.playerId, (counts.get(w.playerId) ?? 0) + 1);
-    return who.every((p) => (counts.get(p.id) ?? 0) >= ANSWERS_PER_PLAYER);
+    return who.every((p) => (counts.get(p.id) ?? 0) >= perPlayer);
   }
 
   /** Nobody has answered and every active player has skipped. */
@@ -662,8 +790,53 @@ export class Room {
     return this.players.find((p) => p.id === id);
   }
 
+  /** Seated player (not left) or watching spectator. */
+  getMember(id: string) {
+    return this.players.find((p) => p.id === id && !p.left) ?? this.spectators.find((s) => s.id === id);
+  }
+
   private player(id: string) {
     return this.getPlayer(id);
+  }
+
+  /** Late joiners become trainers once there is a free seat in the lobby. */
+  private promoteSpectators() {
+    if (this.phase !== "lobby") return;
+    for (const spec of [...this.spectators]) {
+      if (this.players.length >= MAX_PLAYERS) break;
+      const idx = this.spectators.indexOf(spec);
+      if (idx < 0) continue;
+      if (spec.graceTimer) clearTimeout(spec.graceTimer);
+      this.spectators.splice(idx, 1);
+      if (!spec.connected) continue;
+      this.players.push({
+        id: spec.id,
+        token: spec.token,
+        nickname: spec.nickname,
+        bot: null,
+        mascot: this.nextMascot(),
+        ready: false,
+        connected: true,
+        lives: this.settings.lives,
+        points: 0,
+        blessing: 0,
+        answers: 0,
+        eliminated: false,
+        disconnectedAt: null,
+        graceTimer: null,
+        eliminatedOrder: null,
+        best: null,
+        lastSubmitAt: 0,
+        left: false,
+      });
+    }
+  }
+
+  private nextMascot(preferred?: string): MascotId {
+    return claimMascot(
+      this.players.filter((p) => !p.left).map((p) => p.mascot),
+      preferred,
+    );
   }
 
   /** Next alive, connected player after the previous turn holder, in seat order. */
@@ -679,22 +852,27 @@ export class Room {
     return null;
   }
 
-  private markConnected(p: Player) {
+  private markConnected(p: Player | Spectator) {
     if (p.graceTimer) clearTimeout(p.graceTimer);
     p.graceTimer = null;
     p.connected = true;
     p.disconnectedAt = null;
-    if (!p.bot && !this.player(this.hostId)?.connected) this.hostId = p.id;
-    if (this.phase === "turn" && !this.turnPlayerId && !this.timer) {
-      this.nextTurn();
-      return;
+    if ("bot" in p) {
+      if (!p.bot && !this.player(this.hostId)?.connected) this.hostId = p.id;
+      if (this.phase === "turn" && !this.turnPlayerId && !this.timer) {
+        this.nextTurn();
+        return;
+      }
     }
     this.changed();
   }
 
   private reassignHost() {
     const next = this.players.find((p) => p.connected && !p.bot && p.id !== this.hostId);
-    if (next) this.hostId = next.id;
+    if (next) {
+      this.hostId = next.id;
+      if (this.phase === "lobby") next.ready = true;
+    }
   }
 
   private schedule(ms: number, fn: () => void) {
@@ -714,6 +892,7 @@ export class Room {
     this.clearTimer();
     this.clearBots();
     for (const p of this.players) if (p.graceTimer) clearTimeout(p.graceTimer);
+    for (const s of this.spectators) if (s.graceTimer) clearTimeout(s.graceTimer);
   }
 
   private changed() {
@@ -732,12 +911,19 @@ export class Room {
         id: p.id,
         nickname: p.nickname,
         bot: p.bot,
+        mascot: p.mascot,
+        ready: p.ready,
         connected: p.connected,
         lives: p.lives,
         points: p.points,
         blessing: p.blessing,
         answers: p.answers,
         eliminated: p.eliminated,
+      })),
+      spectators: this.spectators.map((s) => ({
+        id: s.id,
+        nickname: s.nickname,
+        connected: s.connected,
       })),
       round: this.round,
       prompt: this.prompt
@@ -758,6 +944,7 @@ export class Room {
       phaseEndsInMs: this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - now) : null,
       phaseDurationMs: this.phaseEndsAt ? this.phaseDurationMs : null,
       results: this.results,
+      rematchAsks: [...this.rematchAsks],
     };
   }
 }

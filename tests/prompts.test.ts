@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_CATEGORY_IDS, CATEGORIES, DIFFICULTY_CATEGORIES, DIFFICULTY_IDS, type GenRange } from "../src/shared/categories";
+import { ALL_CATEGORY_IDS, ALL_GENS, CATEGORIES, DIFFICULTY_CATEGORIES, DIFFICULTY_IDS, KANTO_GENS, gensChipLabel, matchingHostPreset, toggleGenChip, type GenRange } from "../src/shared/categories";
 import { getDataset } from "../src/engine/dataset";
 import { generatePrompt, instantiate, scoreAnswer } from "../src/engine/prompts/generate";
 import { TEMPLATES, TEMPLATE_BY_ID } from "../src/engine/prompts/templates";
@@ -197,6 +197,7 @@ describe("newer templates", () => {
     expect(DEFAULT_SETTINGS.categories).toEqual(DIFFICULTY_CATEGORIES.party);
     expect(DEFAULT_SETTINGS.categories).not.toContain("stats");
     expect(DEFAULT_SETTINGS.categories).not.toContain("pokedex");
+    expect(matchingHostPreset(DEFAULT_SETTINGS)).toBeNull();
   });
   it("accepts berries without the word Berry", () => {
     const berries = instantiate(TEMPLATE_BY_ID.get("berry")!, ctx, {})!;
@@ -252,5 +253,28 @@ describe("difficulty", () => {
       expect(generatePrompt(ds, { gens, rng, difficulty: "easy" })).not.toBeNull();
       expect(generatePrompt(ds, { gens, rng, difficulty: "party" })).not.toBeNull();
     }
+  });
+});
+
+describe("generation chips", () => {
+  it("expands, shrinks endpoints, and isolates a middle gen", () => {
+    expect(toggleGenChip(ALL_GENS, 9)).toEqual({ min: 1, max: 8 });
+    expect(toggleGenChip(ALL_GENS, 1)).toEqual({ min: 2, max: 9 });
+    expect(toggleGenChip(ALL_GENS, 5)).toEqual({ min: 5, max: 5 });
+    expect(toggleGenChip(KANTO_GENS, 3)).toEqual({ min: 1, max: 3 });
+    expect(toggleGenChip(KANTO_GENS, 1)).toEqual(KANTO_GENS);
+    expect(toggleGenChip({ min: 1, max: 3 }, 1)).toEqual({ min: 2, max: 3 });
+  });
+
+  it("labels the lobby the way a host talks", () => {
+    expect(gensChipLabel(ALL_GENS)).toBe("All");
+    expect(gensChipLabel(KANTO_GENS)).toBe("Kanto");
+    expect(gensChipLabel({ min: 5, max: 5 })).toBe("Gen 5");
+    expect(gensChipLabel({ min: 1, max: 3 })).toBe("Gen 1–3");
+  });
+
+  it("Kanto only only changes gens, not the whole night", () => {
+    expect(matchingHostPreset({ difficulty: "party", categories: DIFFICULTY_CATEGORIES.party, gens: KANTO_GENS })).toBe("kantoNight");
+    expect(matchingHostPreset({ difficulty: "hard", categories: ALL_CATEGORY_IDS, gens: KANTO_GENS })).toBeNull();
   });
 });

@@ -67,3 +67,91 @@ export function genRangeLabel(g: GenRange): string | null {
   if (isFullGenRange(g)) return null;
   return g.min === g.max ? `Gen ${g.min} only` : `Gen ${g.min}–${g.max} only`;
 }
+
+export const ALL_GENS: GenRange = { min: MIN_GEN, max: MAX_GEN };
+export const KANTO_GENS: GenRange = { min: 1, max: 1 };
+
+export function isKantoGens(g: GenRange) {
+  return g.min === 1 && g.max === 1;
+}
+
+/** Compact label for the lobby row: All, Kanto, Gen 5, Gen 1–3. */
+export function gensChipLabel(g: GenRange): string {
+  if (isFullGenRange(g)) return "All";
+  if (isKantoGens(g)) return "Kanto";
+  if (g.min === g.max) return `Gen ${g.min}`;
+  return `Gen ${g.min}–${g.max}`;
+}
+
+/**
+ * Host taps a generation chip. Unselected gens expand the range to include them.
+ * Endpoints shrink. A middle gen isolates to just that generation. The last remaining
+ * gen cannot be turned off.
+ */
+export function toggleGenChip(range: GenRange, gen: number): GenRange {
+  const g = Math.min(MAX_GEN, Math.max(MIN_GEN, Math.round(gen)));
+  const min = Math.min(range.min, range.max);
+  const max = Math.max(range.min, range.max);
+  const on = g >= min && g <= max;
+  if (!on) return { min: Math.min(min, g), max: Math.max(max, g) };
+  if (min === max) return { min, max };
+  if (g === min) return { min: min + 1, max };
+  if (g === max) return { min, max: max - 1 };
+  return { min: g, max: g };
+}
+
+const sameCats = (a: readonly CategoryId[], b: readonly CategoryId[]) =>
+  a.length === b.length && a.every((c) => b.includes(c));
+
+/**
+ * One-tap lobby nights. Each preset is a bundle of difficulty, generation range, and categories.
+ * Hosts can still open Customize for the raw toggles.
+ */
+export const HOST_PRESETS = [
+  {
+    id: "kantoNight",
+    label: "Kanto Night",
+    blurb: "Party prompts, Gen 1 only. Gyms, types, starters — the classic night in.",
+    difficulty: "party" as DifficultyId,
+    gens: { min: 1, max: 1 } satisfies GenRange,
+    categories: [...DIFFICULTY_CATEGORIES.party] as CategoryId[],
+  },
+  {
+    id: "kids",
+    label: "Kids",
+    blurb: "Gens 1–3 and the questions everyone knows. No stats, abilities, or Pokédex trivia.",
+    difficulty: "easy" as DifficultyId,
+    gens: { min: 1, max: 3 } satisfies GenRange,
+    categories: [...DIFFICULTY_CATEGORIES.easy] as CategoryId[],
+  },
+  {
+    id: "competitive",
+    label: "Competitive",
+    blurb: "Pokédex Complete: stats, abilities, moves, and the Smogon-style cuts. No gyms or towns.",
+    difficulty: "hard" as DifficultyId,
+    gens: { min: MIN_GEN, max: MAX_GEN } satisfies GenRange,
+    categories: ["stats", "types", "abilities", "moves", "evolution", "generations", "groups", "pokedex"] as CategoryId[],
+  },
+  {
+    id: "lore",
+    label: "Lore only",
+    blurb: "Gym Leaders, towns, items, and legendary groups — no battle trivia.",
+    difficulty: "party" as DifficultyId,
+    gens: { min: MIN_GEN, max: MAX_GEN } satisfies GenRange,
+    categories: ["generations", "groups", "characters", "items", "places"] as CategoryId[],
+  },
+  {
+    id: "everything",
+    label: "Everything",
+    blurb: "All gens, every category, Pokédex Complete.",
+    difficulty: "hard" as DifficultyId,
+    gens: { min: MIN_GEN, max: MAX_GEN } satisfies GenRange,
+    categories: [...ALL_CATEGORY_IDS] as CategoryId[],
+  },
+] as const;
+
+export type HostPresetId = (typeof HOST_PRESETS)[number]["id"];
+
+export function matchingHostPreset(s: { difficulty: DifficultyId; categories: readonly CategoryId[]; gens: GenRange }): HostPresetId | null {
+  return HOST_PRESETS.find((p) => p.difficulty === s.difficulty && p.gens.min === s.gens.min && p.gens.max === s.gens.max && sameCats(p.categories, s.categories))?.id ?? null;
+}

@@ -3,7 +3,9 @@ import { getDataset } from "../src/engine/dataset";
 import type { Prompt } from "../src/engine/prompts/generate";
 import { mulberry32 } from "../src/engine/random";
 import type { GameEvent, RoomState } from "../src/shared/protocol";
-import { ANSWERS_PER_PLAYER, BLESSING_THRESHOLD, DEFAULT_SETTINGS, MAX_BONUS_LIVES } from "../src/shared/protocol";
+import { HOST_PRESETS, matchingHostPreset } from "../src/shared/categories";
+import { MASCOTS } from "../src/shared/mascots";
+import { ANSWERS_PER_PLAYER, BLESSING_THRESHOLD, DEFAULT_SETTINGS, MAX_BONUS_LIVES, POOL_CLEAR_RATIO, promptQuota } from "../src/shared/protocol";
 import { INTRO_MS, LATENCY_GRACE_MS, ROTATE_INTRO_MS, Room, RoomError, SKIP_BEAT_MS, TIMEOUT_BEAT_MS } from "../server/room";
 
 const ds = getDataset();
@@ -68,6 +70,7 @@ describe("lobby", () => {
     const t = setup();
     for (let i = 0; i < 8; i++) t.room.join(`P${i}`);
     expect(() => t.room.join("P8")).toThrow(/full/);
+    expect(new Set(t.state().players.map((p) => p.mascot)).size).toBe(8);
   });
 
   it("only lets the host start, and only with 2+ players", () => {
@@ -78,6 +81,26 @@ describe("lobby", () => {
     expect(() => t.room.start(misty.id)).toThrow(/host/);
     t.room.start(ash.id);
     expect(t.state().phase).toBe("intro");
+  });
+
+  it("lets guests ready-up; the host can start before everyone is ready", () => {
+    const t = setup();
+    const ash = t.room.join("Ash");
+    const misty = t.room.join("Misty");
+    expect(t.state().players.find((p) => p.id === ash.id)?.ready).toBe(true);
+    expect(t.state().players.find((p) => p.id === misty.id)?.ready).toBe(false);
+
+    t.room.setReady(misty.id, true);
+    expect(t.state().players.find((p) => p.id === misty.id)?.ready).toBe(true);
+    t.room.setReady(misty.id, false);
+    expect(t.state().players.find((p) => p.id === misty.id)?.ready).toBe(false);
+
+    t.room.addBot(ash.id, "whiz");
+    expect(t.state().players.find((p) => p.bot)?.ready).toBe(true);
+
+    t.room.start(ash.id);
+    expect(t.state().phase).toBe("intro");
+    expect(() => t.room.setReady(misty.id, true)).toThrow(/lobby/);
   });
 
   it("clamps settings and ignores non-hosts", () => {
@@ -98,6 +121,59 @@ describe("lobby", () => {
     expect(t.state().settings.categories).not.toContain("stats");
     t.room.updateSettings(ash.id, { difficulty: "nope" as never });
     expect(t.state().settings.difficulty).toBe("easy");
+  });
+
+  it("applies host presets as a bundle of difficulty, gens, and categories", () => {
+    const t = setup();
+    const ash = t.room.join("Ash");
+    expect(matchingHostPreset(t.state().settings)).toBeNull();
+
+    for (const p of HOST_PRESETS) {
+      t.room.updateSettings(ash.id, { difficulty: p.difficulty, categories: [...p.categories], gens: { ...p.gens } });
+      expect(matchingHostPreset(t.state().settings)).toBe(p.id);
+    }
+
+    const kids = HOST_PRESETS.find((p) => p.id === "kids")!;
+    expect(kids.gens).toEqual({ min: 1, max: 3 });
+    expect(kids.difficulty).toBe("easy");
+    expect(kids.categories).not.toContain("stats");
+    expect(kids.categories).not.toContain("pokedex");
+
+    const kanto = HOST_PRESETS.find((p) => p.id === "kantoNight")!;
+    expect(kanto.gens).toEqual({ min: 1, max: 1 });
+    expect(kanto.difficulty).toBe("party");
+
+    const lore = HOST_PRESETS.find((p) => p.id === "lore")!;
+    expect(lore.categories).not.toContain("stats");
+    expect(lore.categories).not.toContain("moves");
+    expect(lore.categories).toContain("characters");
+    expect(lore.categories).toContain("places");
+  });
+
+  it("gives every seat a unique mascot and lets players swap in the lobby", () => {
+    const t = setup();
+    const ash = t.room.join("Ash");
+    const misty = t.room.join("Misty", undefined, "charmander");
+    expect(t.state().players.find((p) => p.id === ash.id)?.mascot).toBe(MASCOTS[0].id);
+    expect(t.state().players.find((p) => p.id === misty.id)?.mascot).toBe("charmander");
+    expect(new Set(t.state().players.map((p) => p.mascot)).size).toBe(2);
+
+    t.room.setMascot(ash.id, "pikachu");
+    expect(t.state().players.find((p) => p.id === ash.id)?.mascot).toBe("pikachu");
+    expect(() => t.room.setMascot(misty.id, "pikachu")).toThrow(/already claimed/);
+    expect(() => t.room.setMascot(ash.id, "missingno")).toThrow(/party Pokémon/);
+
+    t.room.start(ash.id);
+    expect(() => t.room.setMascot(ash.id, "eevee")).toThrow(/lobby/);
+  });
+
+  it("honors a preferred mascot on join unless someone already claimed it", () => {
+    const t = setup();
+    t.room.join("Ash", undefined, "gengar");
+    const misty = t.room.join("Misty", undefined, "gengar");
+    expect(t.state().players[0].mascot).toBe("gengar");
+    expect(t.state().players.find((p) => p.id === misty.id)?.mascot).not.toBe("gengar");
+    expect(t.state().players.find((p) => p.id === misty.id)?.mascot).toBe(MASCOTS[0].id);
   });
 });
 
@@ -335,17 +411,25 @@ function answerTurns(t: ReturnType<typeof setup>, n: number) {
 }
 
 describe("clearing a prompt", () => {
-  it("only moves on once every player has answered it ANSWERS_PER_PLAYER times", () => {
+  it("scales how many answers you need with the pool size and the lobby", () => {
+    expect(promptQuota(12, 6)).toEqual({ perPlayer: 1, poolTarget: 8 });
+    expect(promptQuota(12, 2)).toEqual({ perPlayer: 4, poolTarget: 8 });
+    expect(promptQuota(80, 2)).toEqual({ perPlayer: 4, poolTarget: 48 });
+    expect(POOL_CLEAR_RATIO).toBe(0.6);
+    expect(ANSWERS_PER_PLAYER).toBe(4);
+  });
+
+  it("moves on once every player hits the (scaled) quota", () => {
     const t = setup();
     startGame(t, ["A", "B"]);
     const first = t.state().prompt!.text;
-    expect(t.prompt().key.answers.size).toBeGreaterThanOrEqual(ANSWERS_PER_PLAYER * 2 + 1);
-    // One short of everyone's quota: still the same prompt.
-    answerTurns(t, ANSWERS_PER_PLAYER * 2 - 1);
+    const q = promptQuota(t.state().prompt!.total, 2);
+    const needed = Math.min(q.perPlayer * 2, q.poolTarget);
+    expect(t.prompt().key.answers.size).toBeGreaterThanOrEqual(needed);
+    answerTurns(t, needed - 1);
     expect(t.state().phase).toBe("turn");
     expect(t.state().prompt!.text).toBe(first);
     expect(t.eventsOf("cleared")).toHaveLength(0);
-    // The last answer completes the quota.
     answerTurns(t, 1);
     expect(t.eventsOf("cleared")).toEqual([{ type: "cleared", reason: "quota" }]);
     expect(t.state().phase).toBe("roundOver");
@@ -355,15 +439,25 @@ describe("clearing a prompt", () => {
     expect(t.state().prompt!.text).not.toBe(first);
   });
 
-  it("needs every player to hit the quota, not just the total", () => {
+  it("clears once about 60% of the pool is found, even if someone is behind", () => {
+    const t = setup();
+    startGame(t, ["A", "B", "C", "D"]);
+    const q = promptQuota(t.state().prompt!.total, 4);
+    // Four players rotating: after poolTarget answers, someone may still be short of perPlayer.
+    answerTurns(t, q.poolTarget);
+    expect(t.eventsOf("cleared")).toEqual([{ type: "cleared", reason: "quota" }]);
+  });
+
+  it("needs every player to hit the quota when the pool is large", () => {
     const t = setup();
     startGame(t, ["A", "B", "C"]);
-    // Three players, so a total of 4 * 3 - 1 answers is never enough.
-    answerTurns(t, ANSWERS_PER_PLAYER * 3 - 1);
+    const q = promptQuota(t.state().prompt!.total, 3);
+    if (q.poolTarget <= q.perPlayer * 3) return; // 60% would fire first on a small pool
+    answerTurns(t, q.perPlayer * 3 - 1);
     expect(t.state().phase).toBe("turn");
     const counts = new Map<string, number>();
     for (const w of t.state().wall) counts.set(w.playerId, (counts.get(w.playerId) ?? 0) + 1);
-    expect([...counts.values()].some((c) => c < ANSWERS_PER_PLAYER)).toBe(true);
+    expect([...counts.values()].some((c) => c < q.perPlayer)).toBe(true);
   });
 
   it("ignores players who left or are eliminated when counting", () => {
@@ -556,7 +650,7 @@ describe("Jirachi's blessing", () => {
   it("starts every game with an empty bar", () => {
     const t = setup();
     const players = ["A", "B"].map((n) => t.room.join(n));
-    for (const p of players) p.blessing = 1234;
+    for (const p of t.room.players) p.blessing = 1234;
     t.room.start(players[0].id);
     expect(t.room.players.every((p) => p.blessing === 0)).toBe(true);
   });
@@ -589,14 +683,41 @@ describe("disconnects", () => {
     t.room.disconnect(ash.id);
     vi.advanceTimersByTime(60_001);
     expect(t.state().players.find((p) => p.id === ash.id)!.eliminated).toBe(true);
-    expect(() => t.room.join("Ash")).toThrow(/already running/);
+    expect(() => t.room.join("Ash")).toThrow(/taken/);
+  });
+
+  it("lets a late arrival watch, then sits them on play again", () => {
+    const t = setup();
+    const ash = t.room.join("Ash");
+    t.room.join("Misty");
+    t.room.start(ash.id);
+    const brock = t.room.join("Brock");
+    expect(t.state().spectators.map((s) => s.nickname)).toEqual(["Brock"]);
+    expect(t.state().players.map((p) => p.nickname)).toEqual(["Ash", "Misty"]);
+    t.room.submit(brock.id, "Pikachu");
+    expect(t.state().wall).toEqual([]);
+
+    vi.advanceTimersByTime(INTRO_MS);
+    for (let i = 0; i < 20 && t.state().phase !== "gameOver"; i++) timeOut(t);
+    expect(t.state().phase).toBe("gameOver");
+    expect(t.state().spectators).toHaveLength(1);
+
+    t.room.playAgain(ash.id);
+    expect(t.state().phase).toBe("lobby");
+    expect(t.state().spectators).toEqual([]);
+    const seated = t.state().players.find((p) => p.nickname === "Brock");
+    expect(seated?.id).toBe(brock.id);
+    expect(seated?.ready).toBe(false);
+    expect(seated?.connected).toBe(true);
   });
 
   it("passes host to someone else when the host drops", () => {
     const t = setup();
     const [ash, misty] = [t.room.join("Ash"), t.room.join("Misty")];
+    expect(t.state().players.find((p) => p.id === misty.id)!.ready).toBe(false);
     t.room.disconnect(ash.id);
     expect(t.state().hostId).toBe(misty.id);
+    expect(t.state().players.find((p) => p.id === misty.id)!.ready).toBe(true);
   });
 
   it("resumes a paused game when someone comes back", () => {
@@ -625,13 +746,43 @@ describe("anti-cheat", () => {
 describe("play again", () => {
   it("returns everyone to the lobby with fresh stats", () => {
     const t = setup();
-    const [ash] = startGame(t, ["Ash", "Misty"]);
+    const ash = t.room.join("Ash");
+    const misty = t.room.join("Misty");
+    t.room.setReady(misty.id, true);
+    t.room.start(ash.id);
+    vi.advanceTimersByTime(INTRO_MS);
     for (let i = 0; i < 20 && t.state().phase !== "gameOver"; i++) timeOut(t);
     expect(t.state().phase).toBe("gameOver");
     t.room.playAgain(ash.id);
     const s = t.state();
     expect(s.phase).toBe("lobby");
     expect(s.players.every((p) => p.lives === 3 && p.points === 0 && !p.eliminated)).toBe(true);
+    expect(s.players.find((p) => p.id === ash.id)?.ready).toBe(true);
+    expect(s.players.find((p) => p.id === misty.id)?.ready).toBe(false);
     expect(s.code).toBe("TEST");
+  });
+
+  it("lets guests ask for a rematch; only the host can open the lobby", () => {
+    const t = setup();
+    const ash = t.room.join("Ash");
+    const misty = t.room.join("Misty");
+    t.room.start(ash.id);
+    const brock = t.room.join("Brock");
+    vi.advanceTimersByTime(INTRO_MS);
+    for (let i = 0; i < 20 && t.state().phase !== "gameOver"; i++) timeOut(t);
+    expect(t.state().phase).toBe("gameOver");
+
+    expect(() => t.room.askRematch(ash.id)).toThrow(/host/);
+    t.room.askRematch(misty.id);
+    expect(t.state().rematchAsks).toEqual([misty.id]);
+    t.room.askRematch(misty.id);
+    t.room.askRematch(brock.id);
+    expect(t.state().rematchAsks).toEqual([misty.id, brock.id]);
+
+    t.room.playAgain(misty.id);
+    expect(t.state().phase).toBe("gameOver");
+    t.room.playAgain(ash.id);
+    expect(t.state().phase).toBe("lobby");
+    expect(t.state().rematchAsks).toEqual([]);
   });
 });

@@ -61,6 +61,7 @@ describe("adding bots", () => {
     expect(bots.map((b) => b.bot)).toEqual(["whiz", "sleepy"]);
     expect(bots.every((b) => b.connected && b.lives === 3)).toBe(true);
     expect(new Set(t.state().players.map((p) => p.nickname)).size).toBe(3);
+    expect(new Set(t.state().players.map((p) => p.mascot)).size).toBe(3);
 
     t.room.removeBot(ash.id, bots[0].id);
     expect(t.state().players.filter((p) => p.bot)).toHaveLength(1);
@@ -190,7 +191,7 @@ describe("bots playing", () => {
     t.room.playAgain(ash.id);
     expect(t.state().phase).toBe("lobby");
     const bot = t.state().players.find((p) => p.bot)!;
-    expect(bot).toMatchObject({ connected: true, lives: 3, eliminated: false, points: 0 });
+    expect(bot).toMatchObject({ connected: true, lives: 3, eliminated: false, points: 0, ready: true });
   });
 });
 

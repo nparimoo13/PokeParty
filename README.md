@@ -89,7 +89,8 @@ Answer matching (`src/engine/matcher.ts`):
 Rarity scoring (`src/engine/rarity.ts`) ranks each answer among the prompt's valid answers. It
 blends a fame prior (starters, legendaries, and early generations are "famous") with how often
 players have actually given that answer. Answers score 100–300 points across four tiers
-(common, uncommon, rare, ultra).
+(common, uncommon, rare, ultra). An ultra-rare stamps **ULTRA** across the arena with a short
+sting — bigger than the rare chime.
 
 ### Multiplayer
 
@@ -97,11 +98,13 @@ The socket server (`server/`) is authoritative: it owns the timer, turn order, v
 and scoring. Clients only ever receive the prompt text, the answer count, and the answers already
 claimed, never the answer list.
 
-- **Rooms:** 4-letter codes, 2–8 players. The host hits **Start game** once at least two trainers are in (a test bot
-  counts). The first prompt stays up for 10 seconds so everyone can read it, then turns begin. The host also sets
-  difficulty (Easy / Party / Pokédex Complete; default Party), the turn timer (default 10s, the same for every turn
-  all game), lives (default 3), categories, and a generation range. Party starts with types, starters, gyms,
-  evolutions and famous Pokémon; Pokédex Complete turns on stats, abilities and Pokédex trivia too.
+- **Rooms:** 4-letter codes, 2–8 players. Guests tap **I'm ready** so the lobby shows checkmarks; bots and the host
+  start ready. The host's **Start game** lights up when everyone seated is ready, or they can **Start anyway**
+  (force-start) once at least two trainers are in (a test bot counts). The first prompt stays up for 10 seconds so
+  everyone can read it, then turns begin. The host picks a night in one tap (**Kanto Night**, **Kids**,
+  **Competitive**, **Lore only**, or **Everything**); **Customize** still has Easy / Party / Pokédex Complete,
+  generations as **1–9 chips** (plus **Kanto only** / **All gens**), and the raw category toggles. Timer (default 10s, the same all game) and lives (default 3) stay on
+  the main card. Fresh rooms default to Party across gens 1–9 until the host chips a preset.
 - **Turns:** a valid answer goes on the wall with its sprite and points. "Already said!" and
   wrong answers let you keep typing until the clock runs out. A timeout costs a heart.
 - **Type ahead:** your box stays active on other players' turns, so you can have an answer ready.
@@ -114,9 +117,12 @@ claimed, never the answer list.
   player starts a fresh one (like Puffer Party). If a second player misses during that go round, it
   moves on immediately (`MISSES_PER_PROMPT` in `src/shared/protocol.ts`). Answers are never revealed
   while a prompt is still live.
-- **Clearing a prompt:** a prompt is cleared, and a new one starts, once every active player has
-  given **4 correct answers** to it (`ANSWERS_PER_PLAYER`), so nobody has to exhaust the answer bank.
-  Each pedestal shows four pips that light up as that player scores. Players who are eliminated or
+- **Clearing a prompt:** a prompt is cleared once every active player has given enough correct answers,
+  or once about **60%** of the pool is on the wall (`POOL_CLEAR_RATIO`). The per-player target scales with
+  pool size and who's still playing (capped at `ANSWERS_PER_PLAYER`, currently 4): a 12-answer prompt in a
+  six-player lobby only needs one each. The prompt card shows `12 answers` vs `~80 answers` so a tiny pool
+  is a warning to skip and a huge one is permission to guess Pikachu. Pedestal pips match the target.
+  Players who are eliminated or
   disconnected aren't counted. If a prompt's whole answer pool is claimed first, it clears early.
 - **Skipping:** when a prompt first appears, whoever's turn it is can **Skip** it. That passes the
   prompt to the next player (no heart lost), who can skip too, and so on.
@@ -129,17 +135,35 @@ claimed, never the answer list.
   (5000, a few dozen answers) Jirachi flies in and grants an extra life, up to `MAX_BONUS_LIVES`
   (2) above your starting hearts; the surplus carries over. At the cap the bar stays full and pays out
   as soon as you lose a life. Both numbers live in `src/shared/protocol.ts`; the logic is `Room.bless`.
-- **The Magikarp arena:** the whole screen is the ruin cave. Players stand on pedestals around a
-  Gyarados (you're always at the bottom), with the prompt, answer box and answer wall floating over
-  it. The geometry is measured from the viewport, so it scales from phones to big monitors. It locks onto whoever's turn it is, charging up as their timer drains, and when time runs
+- **Sound:** synthesized — no audio files, and nothing from the games. Mute and a volume slider sit
+  in the corner. The lobby plays an original 8-bar loop; the last three seconds of a turn switch the
+  whole room onto a tense heartbeat bed (your own turn still ticks). `prefers-reduced-motion`
+  silences those loops (the CSS already collapses animation duration); one-shot SFX still follow
+  mute and volume.
+- **The arena:** the whole screen is the ruin cave. Each player stands as a distinct Pokémon on a
+  pedestal around a Gyarados (you're always at the bottom), with the prompt, answer box and answer wall floating over
+  it. Seats are auto-assigned a unique mascot on join; anyone can swap in the lobby while that pick
+  is free. The geometry is measured from the viewport, so it scales from phones to big monitors. It locks onto whoever's turn it is, charging up as their timer drains, and when time runs
   out it fires **Hyper Beam** at them, which is the heart they lose. It's all client-side visuals
   driven by the server's turn timer and `timeout` event (`src/components/arena/`); sprites are the
   animated Gen 5 GIFs from the PokéAPI sprites repo.
 - **Game over:** shows the winner, standings, rarest answer, and some answers nobody said.
-  "Play again" returns everyone to the same lobby.
+  Only the host can **Play again** (back to the same lobby). Guests and spectators tap **Ask for
+  rematch** so the host sees the nudge instead of a silent spinner. Anyone who joined late as a
+  spectator sits automatically if a seat is free.
 - **Disconnects:** a disconnected player's turns are skipped. Reloading or reconnecting reclaims
   the seat (per-tab token), and so does rejoining with the same nickname within 60 seconds. The
   host role passes on if the host leaves.
+- **Late join:** arriving after Start no longer bounces you. You watch the arena (no answers, no
+  turns) and keep the same id; Play again promotes you into the lobby as a regular trainer.
+
+### Daily pack
+
+A solo, no-timer run of **seven Party prompts**, seeded from the UTC date so everyone gets the same
+pack. One answer each (or skip). Rarity scoring is the same engine, but it does not use live usage
+stats, so a given answer is worth the same points for everyone. The Next.js API (`/api/daily`)
+judges guesses; answer keys never leave the server. Progress and the home-screen streak live in
+`localStorage`. Finish the pack to keep the streak; miss a UTC day and it resets.
 
 ### Test bots
 

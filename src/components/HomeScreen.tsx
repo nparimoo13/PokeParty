@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { session, useStoredNickname } from "@/lib/session";
+import { unlockAudio } from "@/lib/sound";
 import { getSocket } from "@/lib/socket";
 import { normalizeRoomCode, sanitizeNickname } from "@/shared/protocol";
 import { Ball, btn, card, input } from "./ui";
@@ -18,11 +19,11 @@ const EXAMPLES = [
 const HOW_TO = [
   {
     title: "Make a room, or join one",
-    body: "Pick a nickname and create a room, then send friends the 4-letter code. Or type a code to jump into theirs. You need at least two trainers (a test bot counts).",
+    body: "Pick a nickname and create a room, then send friends the 4-letter code. In the lobby, claim a Pokémon so friends can spot you. You need at least two trainers (a test bot counts). Click the link late and you watch this round, then sit automatically next lobby. Solo today? The Daily pack is seven prompts, no timer.",
   },
   {
     title: "The host starts the game",
-    body: "The host picks Easy, Party, or Pokédex Complete, then hits Start game. Everyone gets 10 seconds to read the first prompt before turns begin.",
+    body: "Guests tap I'm ready so the host sees checkmarks. The host chips a night (Kanto Night, Kids, Competitive, Lore only, or Everything), or opens Customize, then hits Start game (or Start anyway). Everyone gets 10 seconds to read the first prompt before turns begin.",
   },
   {
     title: "Name something that fits",
@@ -34,15 +35,15 @@ const HOW_TO = [
   },
   {
     title: "Clear the prompt, score the rare ones",
-    body: "Once every trainer has 4 correct answers on a prompt, it clears. Rarer answers are worth more points and fill Jirachi's blessing bar; a full bar grants an extra life.",
+    body: "A prompt clears once everyone has given enough answers — fewer on a tiny pool, up to four each on a big one — or once about 60% of the answers are found. Rarer answers score more and fill Jirachi's blessing bar; a full bar grants an extra life.",
   },
   {
     title: "Last trainer standing wins",
-    body: "Lose all your hearts and you're out. The last Magikarp still standing wins the party.",
+    body: "Lose all your hearts and you're out. The last trainer still standing wins the party.",
   },
 ];
 
-export function HomeScreen() {
+export function HomeScreen({ children }: { children?: ReactNode }) {
   const router = useRouter();
   const stored = useStoredNickname();
   const [typed, setTyped] = useState<string | null>(null);
@@ -53,13 +54,14 @@ export function HomeScreen() {
   const cleanName = sanitizeNickname(nickname);
 
   const create = () => {
+    unlockAudio();
     if (!cleanName) return setError("Pick a nickname first.");
     setBusy(true);
     setError(null);
     session.setNickname(cleanName);
     getSocket()
       .timeout(6000)
-      .emit("createRoom", { nickname: cleanName }, (err, res) => {
+      .emit("createRoom", { nickname: cleanName, mascot: session.mascot() }, (err, res) => {
         setBusy(false);
         if (err) return setError("Can't reach the game server. Is it running? (npm run dev starts it on port 3001)");
         if (!res.ok) return setError(res.error);
@@ -70,6 +72,7 @@ export function HomeScreen() {
 
   const join = (e: React.FormEvent) => {
     e.preventDefault();
+    unlockAudio();
     const c = normalizeRoomCode(code);
     if (!cleanName) return setError("Pick a nickname first.");
     if (c.length !== 4) return setError("Room codes are 4 letters.");
@@ -89,6 +92,8 @@ export function HomeScreen() {
           score big.
         </p>
       </header>
+
+      {children}
 
       <section className={`${card} flex flex-col gap-4 p-5`}>
         <label className="flex flex-col gap-2">

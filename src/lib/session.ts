@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 
 const NICK = "pokeparty:nickname";
+const MASCOT = "pokeparty:mascot";
 const token = (code: string) => `pokeparty:token:${code}`;
 
 type Store = "local" | "session";
@@ -56,6 +57,8 @@ export const session = {
     write("local", NICK, n);
     nickListeners.forEach((l) => l());
   },
+  mascot: () => read("local", MASCOT) ?? undefined,
+  setMascot: (id: string) => write("local", MASCOT, id),
   token: (code: string) => read("session", token(code)) ?? undefined,
   setToken: (code: string, t: string | null) => write("session", token(code), t),
 };

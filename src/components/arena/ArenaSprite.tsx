@@ -1,14 +1,24 @@
 "use client";
 
 import { useState } from "react";
+import { mascotById, type MascotId } from "@/shared/mascots";
 
 const BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon";
 
-/** Every player is a Magikarp on a pedestal; Gyarados holds the middle of the room. */
-export const PLAYER_ID = 129;
 export const BOSS_ID = 130;
 /** Jirachi, who blesses players whose blessing bar fills. */
 export const JIRACHI_ID = 385;
+
+function spriteSrcs(id: number, shiny?: boolean) {
+  if (shiny) {
+    return [
+      `${BASE}/versions/generation-v/black-white/animated/shiny/${id}.gif`,
+      `${BASE}/shiny/${id}.png`,
+      `${BASE}/${id}.png`,
+    ];
+  }
+  return [`${BASE}/versions/generation-v/black-white/animated/${id}.gif`, `${BASE}/${id}.png`];
+}
 
 /**
  * An animated Gen-5 sprite, falling back to the static sprite and then an emoji.
@@ -19,29 +29,56 @@ export function ArenaSprite({
   alt,
   className = "",
   fallback = "❓",
+  shiny = false,
 }: {
   id: number;
   alt: string;
   className?: string;
   fallback?: string;
+  shiny?: boolean;
 }) {
   const [stage, setStage] = useState(0);
-  if (stage >= 2) {
+  const srcs = spriteSrcs(id, shiny);
+  if (stage >= srcs.length) {
     return (
       <span className={`flex items-center justify-center text-[2.5rem] ${className}`} role="img" aria-label={alt}>
         {fallback}
       </span>
     );
   }
-  const src = stage === 0 ? `${BASE}/versions/generation-v/black-white/animated/${id}.gif` : `${BASE}/${id}.png`;
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={src}
+      src={srcs[stage]}
       alt={alt}
       draggable={false}
       className={`select-none object-contain [image-rendering:pixelated] ${className}`}
       onError={() => setStage((s) => s + 1)}
+    />
+  );
+}
+
+/** The Pokémon this player claimed in the lobby — that’s their guy on the pedestal. */
+export function MascotSprite({
+  mascot,
+  alt,
+  className = "",
+  faceRight = false,
+}: {
+  mascot: MascotId;
+  alt: string;
+  className?: string;
+  faceRight?: boolean;
+}) {
+  const m = mascotById(mascot);
+  return (
+    <ArenaSprite
+      key={mascot}
+      id={m.dex}
+      shiny={"shiny" in m && m.shiny === true}
+      alt={alt}
+      fallback={m.fallback}
+      className={`${className} ${faceRight ? "-scale-x-100" : ""}`}
     />
   );
 }

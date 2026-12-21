@@ -3,6 +3,7 @@
  * Everything here is safe to send to clients: no answer keys, only claimed answers.
  */
 import { DIFFICULTY_CATEGORIES, type CategoryId, type DifficultyId, type GenRange } from "./categories";
+import type { MascotId } from "./mascots";
 
 export type Phase = "lobby" | "intro" | "turn" | "roundOver" | "gameOver";
 export type RarityTier = "common" | "uncommon" | "rare" | "ultra";
@@ -20,9 +21,30 @@ export type Settings = {
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 8;
+/** Late joiners watch instead of bouncing. Same cap as seats, so a full room can still have a gallery. */
+export const MAX_SPECTATORS = MAX_PLAYERS;
 export const REJOIN_GRACE_MS = 60_000;
-/** A prompt is cleared (and a new one starts) once every active player has this many correct answers on it. */
+/** Cap on how many correct answers each player needs on a prompt (big pools). */
 export const ANSWERS_PER_PLAYER = 4;
+/** A prompt also clears once this share of its answer pool has been found, so tiny pools don't drag. */
+export const POOL_CLEAR_RATIO = 0.6;
+
+/**
+ * How many answers it takes to finish a prompt. Big pools still cap at ANSWERS_PER_PLAYER each;
+ * a 12-answer prompt in a 6-player lobby only needs one each, and anything that's 60% found is done.
+ */
+export function promptQuota(total: number, playerCount: number) {
+  const n = Math.max(1, playerCount);
+  const poolTarget = Math.max(1, Math.ceil(total * POOL_CLEAR_RATIO));
+  const perPlayer = Math.max(1, Math.min(ANSWERS_PER_PLAYER, Math.floor(poolTarget / n)));
+  return { perPlayer, poolTarget };
+}
+
+/** Small pools are shown exactly (a warning); big ones are rounded so they feel like permission to guess. */
+export function formatPoolSize(total: number) {
+  if (total <= 20) return `${total} answers`;
+  return `~${Math.round(total / 10) * 10} answers`;
+}
 /**
  * Running out of time costs a life. The first miss on a prompt keeps it in play for another go round
  * the table; once this many misses have piled up on one prompt, it is retired for a fresh one.
@@ -66,6 +88,10 @@ export type PublicPlayer = {
   nickname: string;
   /** Present for bots, so the UI can badge them. */
   bot: BotKind | null;
+  /** Party Pokémon this player stands as in the arena. Unique per room while seats last. */
+  mascot: MascotId;
+  /** Lobby ready-up. Bots and the host start ready; guests toggle this. */
+  ready: boolean;
   connected: boolean;
   lives: number;
   points: number;
@@ -73,6 +99,13 @@ export type PublicPlayer = {
   blessing: number;
   answers: number;
   eliminated: boolean;
+};
+
+/** Someone who joined after the match started. They sit automatically on Play again. */
+export type PublicSpectator = {
+  id: string;
+  nickname: string;
+  connected: boolean;
 };
 
 export type WallEntry = {
@@ -118,6 +151,8 @@ export type RoomState = {
   hostId: string;
   settings: Settings;
   players: PublicPlayer[];
+  /** Late joiners watching this match. Promoted into `players` when the lobby opens. */
+  spectators: PublicSpectator[];
   round: number;
   prompt: PublicPrompt | null;
   wall: WallEntry[];
@@ -130,6 +165,8 @@ export type RoomState = {
   phaseEndsInMs: number | null;
   phaseDurationMs: number | null;
   results: GameResults | null;
+  /** Player/spectator ids who asked the host to Play again. Cleared when the lobby opens. */
+  rematchAsks: string[];
 };
 
 export type AttemptStatus = "duplicate" | "wrong" | "unknown";
@@ -146,7 +183,7 @@ export type GameEvent =
   /** The blessing bar filled: Jirachi grants this player an extra life. */
   | { type: "blessed"; playerId: string; livesNow: number }
   | { type: "skipped"; playerId: string }
-  /** The prompt is done: everyone reached ANSWERS_PER_PLAYER, or the answer pool ran dry. */
+  /** The prompt is done: everyone hit their quota, ~60% of the pool was found, or the bank ran dry. */
   | { type: "cleared"; reason: "quota" | "exhausted" }
   /** A player skipped the fresh prompt; the turn passes on. */
   | { type: "passed"; playerId: string }
@@ -161,17 +198,23 @@ export type Ack<T> = (res: ({ ok: true } & T) | { ok: false; error: string }) =>
 export type JoinResult = { code: string; playerId: string; token: string };
 
 export interface ClientToServerEvents {
-  createRoom: (p: { nickname: string }, ack: Ack<JoinResult>) => void;
-  joinRoom: (p: { code: string; nickname: string; token?: string }, ack: Ack<JoinResult>) => void;
+  createRoom: (p: { nickname: string; mascot?: string }, ack: Ack<JoinResult>) => void;
+  joinRoom: (p: { code: string; nickname: string; token?: string; mascot?: string }, ack: Ack<JoinResult>) => void;
   leaveRoom: () => void;
   updateSettings: (p: Partial<Settings>) => void;
   addBot: (p: { kind: BotKind }, ack?: Ack<object>) => void;
+  /** Lobby only: claim a free mascot so the arena seat is “your guy”. */
+  setMascot: (p: { mascot: string }, ack?: Ack<object>) => void;
+  /** Lobby only: guests (and the host) mark themselves ready so Start can light up. */
+  setReady: (p: { ready: boolean }, ack?: Ack<object>) => void;
   removeBot: (p: { playerId: string }) => void;
   startGame: (ack: Ack<object>) => void;
   submitAnswer: (p: { text: string }) => void;
   typing: (p: { text: string }) => void;
   skipPrompt: () => void;
   playAgain: () => void;
+  /** Results only: guests nudge the host instead of staring at standings. */
+  askRematch: (ack?: Ack<object>) => void;
 }
 
 export interface ServerToClientEvents {

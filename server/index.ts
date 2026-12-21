@@ -104,7 +104,7 @@ io.on("connection", (socket: GameSocket) => {
     detach(socket, true);
     const room = manager.create();
     try {
-      const player = room.join(str(payload?.nickname));
+      const player = room.join(str(payload?.nickname), undefined, str(payload?.mascot, 24) || undefined);
       attach(socket, room, player.id);
       ack({ ok: true, code: room.code, playerId: player.id, token: player.token } satisfies { ok: true } & JoinResult);
     } catch (err) {
@@ -119,14 +119,14 @@ io.on("connection", (socket: GameSocket) => {
     const room = manager.get(code);
     if (!room) return ack({ ok: false, error: `Room ${code || "?"} doesn't exist (or has closed).` });
     // Already seated here on this socket (e.g. right after createRoom, or a repeated effect).
-    const seated = socket.data.code === code && socket.data.playerId ? room.getPlayer(socket.data.playerId) : undefined;
-    if (seated && !seated.left) {
+    const seated = socket.data.code === code && socket.data.playerId ? room.getMember(socket.data.playerId) : undefined;
+    if (seated) {
       socket.emit("roomState", room.snapshot());
       return ack({ ok: true, code, playerId: seated.id, token: seated.token });
     }
     if (socket.data.code) detach(socket, true);
     try {
-      const player = room.join(str(payload?.nickname), str(payload?.token, 64) || undefined);
+      const player = room.join(str(payload?.nickname), str(payload?.token, 64) || undefined, str(payload?.mascot, 24) || undefined);
       attach(socket, room, player.id);
       ack({ ok: true, code, playerId: player.id, token: player.token });
     } catch (err) {
@@ -159,6 +159,30 @@ io.on("connection", (socket: GameSocket) => {
     if (ctx) ctx.room.removeBot(ctx.playerId, str(payload?.playerId, 32));
   });
 
+  socket.on("setReady", (payload, ack) => {
+    const ctx = currentRoom(socket);
+    const reply = typeof ack === "function" ? ack : () => {};
+    if (!ctx) return reply({ ok: false, error: "You're not in a room." });
+    try {
+      ctx.room.setReady(ctx.playerId, Boolean(payload?.ready));
+      reply({ ok: true });
+    } catch (err) {
+      reply({ ok: false, error: errorMessage(err) });
+    }
+  });
+
+  socket.on("setMascot", (payload, ack) => {
+    const ctx = currentRoom(socket);
+    const reply = typeof ack === "function" ? ack : () => {};
+    if (!ctx) return reply({ ok: false, error: "You're not in a room." });
+    try {
+      ctx.room.setMascot(ctx.playerId, str(payload?.mascot, 24));
+      reply({ ok: true });
+    } catch (err) {
+      reply({ ok: false, error: errorMessage(err) });
+    }
+  });
+
   socket.on("startGame", (ack) => {
     const ctx = currentRoom(socket);
     const reply = typeof ack === "function" ? ack : () => {};
@@ -189,6 +213,18 @@ io.on("connection", (socket: GameSocket) => {
   socket.on("playAgain", () => {
     const ctx = currentRoom(socket);
     if (ctx) ctx.room.playAgain(ctx.playerId);
+  });
+
+  socket.on("askRematch", (ack) => {
+    const ctx = currentRoom(socket);
+    const reply = typeof ack === "function" ? ack : () => {};
+    if (!ctx) return reply({ ok: false, error: "You're not in a room." });
+    try {
+      ctx.room.askRematch(ctx.playerId);
+      reply({ ok: true });
+    } catch (err) {
+      reply({ ok: false, error: errorMessage(err) });
+    }
   });
 
   socket.on("disconnect", () => detach(socket, false));

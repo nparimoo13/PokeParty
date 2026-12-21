@@ -29,7 +29,7 @@ export function useRoom(code: string, nickname: string) {
     if (!nickname) return;
     const socket = getSocket();
     const join = () => {
-      socket.emit("joinRoom", { code, nickname, token: session.token(code) }, (res) => {
+      socket.emit("joinRoom", { code, nickname, token: session.token(code), mascot: session.mascot() }, (res) => {
         if (!res.ok) {
           setError(res.error);
           return;
@@ -84,10 +84,34 @@ export function useRoom(code: string, nickname: string) {
       [],
     ),
     removeBot: useCallback((playerId: string) => getSocket().emit("removeBot", { playerId }), []),
+    setMascot: useCallback(
+      (mascot: string) =>
+        new Promise<string | null>((resolve) =>
+          getSocket().emit("setMascot", { mascot }, (res) => {
+            if (res.ok) session.setMascot(mascot);
+            resolve(res.ok ? null : res.error);
+          }),
+        ),
+      [],
+    ),
+    setReady: useCallback(
+      (ready: boolean) =>
+        new Promise<string | null>((resolve) =>
+          getSocket().emit("setReady", { ready }, (res) => resolve(res.ok ? null : res.error)),
+        ),
+      [],
+    ),
     submit: useCallback((text: string) => getSocket().emit("submitAnswer", { text }), []),
     typing: useCallback((text: string) => getSocket().emit("typing", { text }), []),
     skip: useCallback(() => getSocket().emit("skipPrompt"), []),
     playAgain: useCallback(() => getSocket().emit("playAgain"), []),
+    askRematch: useCallback(
+      () =>
+        new Promise<string | null>((resolve) =>
+          getSocket().emit("askRematch", (res) => resolve(res.ok ? null : res.error)),
+        ),
+      [],
+    ),
     leave: useCallback(() => {
       getSocket().emit("leaveRoom");
       session.setToken(code, null);
