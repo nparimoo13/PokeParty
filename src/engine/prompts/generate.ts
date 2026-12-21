@@ -1,4 +1,11 @@
-import { ALL_CATEGORY_IDS, genRangeLabel, type CategoryId, type GenRange } from "../../shared/categories";
+import {
+  ALL_CATEGORY_IDS,
+  DIFFICULTY_RANK,
+  genRangeLabel,
+  type CategoryId,
+  type DifficultyId,
+  type GenRange,
+} from "../../shared/categories";
 import type { Dataset, Domain } from "../dataset";
 import { buildAnswerKey, type AnswerKey } from "../matcher";
 import { rarityInPool, rarityPoints, rarityTier, type RarityTier, type UsageLookup } from "../rarity";
@@ -19,6 +26,8 @@ export type Prompt = {
 export type GenerateOptions = {
   categories?: CategoryId[];
   gens: GenRange;
+  /** Caps how hard a prompt can be. Omit to allow the full set (used by tests and reports). */
+  difficulty?: DifficultyId;
   rng?: () => number;
   /** Prompt texts to avoid (recently used in this room). */
   avoid?: ReadonlySet<string>;
@@ -52,9 +61,11 @@ export function generatePrompt(ds: Dataset, opts: GenerateOptions): Prompt | nul
   const rng = opts.rng ?? Math.random;
   const ctx: PromptContext = { ds, gens: opts.gens, rng };
   const wanted = new Set(opts.categories?.length ? opts.categories : ALL_CATEGORY_IDS);
+  const maxRank = DIFFICULTY_RANK[opts.difficulty ?? "hard"];
   const byCategory = new Map<CategoryId, PromptTemplate<unknown>[]>();
   for (const t of TEMPLATES) {
     if (!wanted.has(t.category)) continue;
+    if (DIFFICULTY_RANK[t.difficulty] > maxRank) continue;
     byCategory.set(t.category, [...(byCategory.get(t.category) ?? []), t]);
   }
   const categories = [...byCategory.keys()];

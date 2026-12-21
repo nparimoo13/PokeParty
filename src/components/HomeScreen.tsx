@@ -8,11 +8,38 @@ import { normalizeRoomCode, sanitizeNickname } from "@/shared/protocol";
 import { Ball, btn, card, input } from "./ui";
 
 const EXAMPLES = [
-  "Name a Pokémon with base Sp. Atk of 120+",
+  "Name a Fire-type Pokémon",
   "Name a Gym Leader from Kanto",
-  "Name a Dragon-type move",
+  "Name a first partner (starter) Pokémon",
   "Name a Pokémon that evolves by trade",
-  "Name a Pokémon Professor",
+  "Name a Legendary Pokémon",
+];
+
+const HOW_TO = [
+  {
+    title: "Make a room, or join one",
+    body: "Pick a nickname and create a room, then send friends the 4-letter code. Or type a code to jump into theirs. You need at least two trainers (a test bot counts).",
+  },
+  {
+    title: "The host starts the game",
+    body: "The host picks Easy, Party, or Pokédex Complete, then hits Start game. Everyone gets 10 seconds to read the first prompt before turns begin.",
+  },
+  {
+    title: "Name something that fits",
+    body: "On your turn, type an answer that matches the prompt. No repeats. Wrong guesses let you keep trying until the clock runs out. You can type ahead on other people's turns and queue an answer with Enter.",
+  },
+  {
+    title: "Don't run out of time",
+    body: "A miss costs a heart. Everyone else then gets one more go at that prompt — the person who missed doesn't see it again. A second miss, or everyone else taking their turn, moves on to a new prompt.",
+  },
+  {
+    title: "Clear the prompt, score the rare ones",
+    body: "Once every trainer has 4 correct answers on a prompt, it clears. Rarer answers are worth more points and fill Jirachi's blessing bar; a full bar grants an extra life.",
+  },
+  {
+    title: "Last trainer standing wins",
+    body: "Lose all your hearts and you're out. The last Magikarp still standing wins the party.",
+  },
 ];
 
 export function HomeScreen() {
@@ -113,6 +140,23 @@ export function HomeScreen() {
             </li>
           ))}
         </ul>
+      </section>
+
+      <section className={`${card} flex flex-col gap-4 p-5`}>
+        <h2 className="text-sm font-bold uppercase tracking-wider text-cream/60">How to play</h2>
+        <ol className="flex flex-col gap-3.5">
+          {HOW_TO.map((step, i) => (
+            <li key={step.title} className="flex gap-3">
+              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sun/20 font-display text-sm font-bold text-sun ring-1 ring-sun/40">
+                {i + 1}
+              </span>
+              <div>
+                <p className="font-display font-semibold leading-tight text-cream">{step.title}</p>
+                <p className="mt-0.5 text-sm leading-snug text-cream/70">{step.body}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
       </section>
     </div>
   );

@@ -89,10 +89,36 @@ describe("lobby", () => {
     t.room.updateSettings(ash.id, { lives: 99, turnSeconds: 1, gens: { min: 4, max: 2 }, categories: [] });
     expect(t.state().settings).toMatchObject({ lives: 5, turnSeconds: 5, gens: { min: 2, max: 4 } });
     expect(t.state().settings.categories.length).toBeGreaterThan(0);
+    expect(t.state().settings.difficulty).toBe("party");
+    t.room.updateSettings(ash.id, { difficulty: "hard" });
+    expect(t.state().settings.difficulty).toBe("hard");
+    expect(t.state().settings.categories).toContain("stats");
+    t.room.updateSettings(ash.id, { difficulty: "easy" });
+    expect(t.state().settings.difficulty).toBe("easy");
+    expect(t.state().settings.categories).not.toContain("stats");
+    t.room.updateSettings(ash.id, { difficulty: "nope" as never });
+    expect(t.state().settings.difficulty).toBe("easy");
   });
 });
 
 describe("turns", () => {
+  it("gives everyone 10 seconds to read the first prompt before turns start", () => {
+    const t = setup();
+    const [ash] = ["Ash", "Misty"].map((n) => t.room.join(n));
+    t.room.start(ash.id);
+    expect(t.state().phase).toBe("intro");
+    expect(t.state().phaseDurationMs).toBe(INTRO_MS);
+    expect(INTRO_MS).toBe(10_000);
+    expect(t.state().prompt?.text).toMatch(/^Name /);
+    expect(t.state().turn).toBeNull();
+    vi.advanceTimersByTime(INTRO_MS - 1);
+    expect(t.state().phase).toBe("intro");
+    expect(t.state().turn).toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(t.state().phase).toBe("turn");
+    expect(t.state().turn).not.toBeNull();
+  });
+
   it("shows a prompt, then hands the turn to a player", () => {
     const t = setup();
     startGame(t);

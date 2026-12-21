@@ -1,4 +1,4 @@
-import { isFullGenRange } from "../../shared/categories";
+import { isFullGenRange, type DifficultyId } from "../../shared/categories";
 import type { StatKey } from "../data-types";
 import { REGION_GEN, type LoreFileId } from "../dataset";
 import { normalize } from "../normalize";
@@ -748,8 +748,106 @@ const region = defineTemplate<Record<string, never>>({
 
 // ---------------------------------------------------------------------------
 
+/** Famous, party-night questions: types, starters, Gym Leaders, evolutions, legendaries. */
+const EASY_IDS = new Set([
+  "type",
+  "starter",
+  "gym-leader",
+  "gym-leader-region",
+  "legendary",
+  "mythical",
+  "mascot",
+  "gen-debut",
+  "evo-stone",
+  "evo-trade",
+  "evo-three-stage",
+  "evo-first-of-three",
+  "evo-two-stage",
+  "evo-friendship",
+  "pokeball",
+  "berry",
+  "medicine",
+  "professor",
+  "champion",
+  "elite-four",
+  "villain-team",
+  "villain-leader",
+  "town",
+  "region",
+  "name-letter",
+  "move-type",
+  "fossil",
+]);
+
+/**
+ * Smogon-style / Pokédex-complete only. Stats thresholds, priority, catch rate, and letter
+ * abilities live here, plus the other deep-cut trivia.
+ */
+const HARD_IDS = new Set([
+  "stat-high",
+  "stat-low",
+  "bst-high",
+  "bst-low-final",
+  "stat-type",
+  "best-stat",
+  "stat-pair",
+  "stat-exact",
+  "stat-worst",
+  "stat-type-low",
+  "move-priority",
+  "move-negative-priority",
+  "catch-rate",
+  "ability-letter",
+  "hidden-ability",
+  "type-hidden-ability",
+  "single-ability",
+  "ability-gen",
+  "move-power",
+  "move-exact-power",
+  "move-type-power",
+  "move-low-pp",
+  "move-class-gen",
+  "move-shaky",
+  "move-machine-type",
+  "move-letter",
+  "quad-weak",
+  "evo-location",
+  "evo-move",
+  "evo-time",
+  "evo-specific-stone",
+  "evo-level",
+  "evo-level-low",
+  "name-letter-gen",
+  "name-ends",
+  "name-contains",
+  "habitat",
+  "shape",
+  "egg-group-pair",
+  "color-type",
+  "egg-group",
+  "heavy",
+  "light",
+  "tall",
+  "short",
+  "frontier-brain",
+  "plate",
+  "z-crystal",
+  "mint",
+  "vitamin",
+  "resist-berry",
+  "bad-held-item",
+  "type-boost-item",
+  "town-letter",
+  "pseudo-legendary",
+]);
+
+function withDifficulty<P>(t: PromptTemplate<P>): PromptTemplate<P> {
+  const difficulty: DifficultyId = HARD_IDS.has(t.id) ? "hard" : EASY_IDS.has(t.id) ? "easy" : "party";
+  return { ...t, difficulty };
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const TEMPLATES: PromptTemplate<any>[] = [
+const UNTAGGED: PromptTemplate<any>[] = [
   statHigh, statLow, bstHigh, bstLowFinal, statType, bestStat,
   singleType, monoType, dualType, typeGen,
   anyAbility, hiddenAbility, abilityGen,
@@ -763,5 +861,8 @@ export const TEMPLATES: PromptTemplate<any>[] = [
   town, townRegion, region,
   ...EXTRA_TEMPLATES,
 ];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const TEMPLATES: PromptTemplate<any>[] = UNTAGGED.map(withDifficulty);
 
 export const TEMPLATE_BY_ID = new Map(TEMPLATES.map((t) => [t.id, t]));

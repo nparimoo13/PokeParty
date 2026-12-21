@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_CATEGORY_IDS, CATEGORIES, type GenRange } from "../src/shared/categories";
+import { ALL_CATEGORY_IDS, CATEGORIES, DIFFICULTY_CATEGORIES, DIFFICULTY_IDS, type GenRange } from "../src/shared/categories";
 import { getDataset } from "../src/engine/dataset";
 import { generatePrompt, instantiate, scoreAnswer } from "../src/engine/prompts/generate";
 import { TEMPLATES, TEMPLATE_BY_ID } from "../src/engine/prompts/templates";
@@ -192,9 +192,11 @@ describe("newer templates", () => {
     expect(answers("stat-pair", { a: "atk", b: "spe", n: 100 })).not.toContain("pokemon:snorlax");
   });
 
-  it("only enables Pokédex trivia by default", () => {
-    expect(DEFAULT_SETTINGS.categories).toContain("pokedex");
-    expect(new Set(DEFAULT_SETTINGS.categories)).toEqual(new Set(ALL_CATEGORY_IDS));
+  it("defaults new rooms to Party, without the Pokédex-complete categories", () => {
+    expect(DEFAULT_SETTINGS.difficulty).toBe("party");
+    expect(DEFAULT_SETTINGS.categories).toEqual(DIFFICULTY_CATEGORIES.party);
+    expect(DEFAULT_SETTINGS.categories).not.toContain("stats");
+    expect(DEFAULT_SETTINGS.categories).not.toContain("pokedex");
   });
   it("accepts berries without the word Berry", () => {
     const berries = instantiate(TEMPLATE_BY_ID.get("berry")!, ctx, {})!;
@@ -205,5 +207,50 @@ describe("newer templates", () => {
     expect(judgeAnswer(ds, berries.key, "Sitrus Berry", used).status).toBe("accepted");
     // A bare berry name can't be used to claim a non-berry answer.
     expect(judgeAnswer(ds, instantiate(TEMPLATE_BY_ID.get("pokeball")!, ctx, {})!.key, "oran", used).status).not.toBe("accepted");
+  });
+});
+
+describe("difficulty", () => {
+  it("tags every template as easy, party, or hard", () => {
+    for (const t of TEMPLATES) expect(DIFFICULTY_IDS, t.id).toContain(t.difficulty);
+    expect(TEMPLATES.some((t) => t.difficulty === "easy")).toBe(true);
+    expect(TEMPLATES.some((t) => t.difficulty === "party")).toBe(true);
+    expect(TEMPLATES.some((t) => t.difficulty === "hard")).toBe(true);
+  });
+
+  it("gates stats-thresholds, priority, catch rate and letter abilities behind Pokédex Complete", () => {
+    for (const id of ["stat-high", "stat-pair", "move-priority", "move-negative-priority", "catch-rate", "ability-letter"]) {
+      expect(TEMPLATE_BY_ID.get(id)?.difficulty, id).toBe("hard");
+    }
+  });
+
+  it("keeps Party questions in the middle: types, starters, gyms, evolutions, famous Pokémon", () => {
+    for (const id of ["type", "starter", "gym-leader", "evo-trade", "legendary"]) {
+      expect(TEMPLATE_BY_ID.get(id)?.difficulty, id).toBe("easy");
+    }
+    for (const id of ["mono-type", "weak-to", "ability", "evo-held-item"]) {
+      expect(TEMPLATE_BY_ID.get(id)?.difficulty, id).toBe("party");
+    }
+  });
+
+  it("never deals a harder prompt than the room asked for", () => {
+    const rng = mulberry32(21);
+    for (const difficulty of DIFFICULTY_IDS) {
+      for (let i = 0; i < 80; i++) {
+        const p = generatePrompt(ds, { gens: RANGES[0], rng, difficulty, categories: DIFFICULTY_CATEGORIES[difficulty] });
+        expect(p, difficulty).not.toBeNull();
+        const t = TEMPLATE_BY_ID.get(p!.templateId)!;
+        if (difficulty === "easy") expect(t.difficulty).toBe("easy");
+        if (difficulty === "party") expect(["easy", "party"]).toContain(t.difficulty);
+      }
+    }
+  });
+
+  it("can still find a prompt on Easy or Party under a generation filter", () => {
+    const rng = mulberry32(42);
+    for (const gens of RANGES) {
+      expect(generatePrompt(ds, { gens, rng, difficulty: "easy" })).not.toBeNull();
+      expect(generatePrompt(ds, { gens, rng, difficulty: "party" })).not.toBeNull();
+    }
   });
 });

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { TimedState, useRoom } from "@/lib/useRoom";
-import { CATEGORIES, MAX_GEN, MIN_GEN, type CategoryId } from "@/shared/categories";
+import { CATEGORIES, DIFFICULTIES, DIFFICULTY_CATEGORIES, MAX_GEN, MIN_GEN, type CategoryId } from "@/shared/categories";
 import { BOT_KIND_IDS, BOT_KINDS, MAX_PLAYERS, MIN_PLAYERS, SETTING_LIMITS } from "@/shared/protocol";
 import { MuteToggle } from "../MuteToggle";
 import { Ball, btn, card } from "../ui";
@@ -42,7 +42,8 @@ export function Lobby({ state, me, actions, onLeave }: { state: TimedState; me: 
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col">
+      <div className="flex flex-col gap-4 pb-24">
       <div className="flex items-center justify-between">
         <button type="button" className={btn.ghost} onClick={onLeave}>
           ← Leave
@@ -122,6 +123,29 @@ export function Lobby({ state, me, actions, onLeave }: { state: TimedState; me: 
           Settings {!isHost && <span className="normal-case tracking-normal text-cream/40">(host picks)</span>}
         </h2>
 
+        <div className="flex flex-col gap-2">
+          <span className="font-semibold">Difficulty</span>
+          <div className="grid grid-cols-3 gap-1.5">
+            {DIFFICULTIES.map((d) => {
+              const on = s.difficulty === d.id;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => actions.updateSettings({ difficulty: d.id, categories: DIFFICULTY_CATEGORIES[d.id] })}
+                  className={`rounded-xl px-2 py-2.5 text-center font-display font-semibold leading-tight transition disabled:cursor-default ${
+                    on ? "bg-sun text-ink" : "bg-white/10 text-cream"
+                  }`}
+                >
+                  {d.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-xs text-cream/50">{DIFFICULTIES.find((d) => d.id === s.difficulty)?.blurb}</p>
+        </div>
+
         <Row label="Turn timer" value={`${s.turnSeconds}s`}>
           <input
             type="range"
@@ -183,12 +207,20 @@ export function Lobby({ state, me, actions, onLeave }: { state: TimedState; me: 
       </section>
 
       {error && <p className="rounded-xl bg-berry/20 px-3 py-2 text-center text-sm">{error}</p>}
+      </div>
 
-      <div className="sticky bottom-3">
+      <div className="sticky bottom-0 z-20 -mx-4 flex flex-col gap-2 border-t border-white/10 bg-night/95 px-4 py-3 shadow-[0_-16px_28px_rgba(21,19,46,0.95)] backdrop-blur-md">
         {isHost ? (
-          <button type="button" className={`${btn.primary} w-full`} onClick={start} disabled={connected < MIN_PLAYERS}>
-            {connected < MIN_PLAYERS ? "Waiting for another trainer…" : `Start game (${connected} players)`}
-          </button>
+          <>
+            <button type="button" className={`${btn.primary} w-full`} onClick={start} disabled={connected < MIN_PLAYERS}>
+              Start game
+            </button>
+            <p className="text-center text-xs text-cream/55">
+              {connected < MIN_PLAYERS
+                ? `Need ${MIN_PLAYERS} trainers to start — invite a friend or add a test bot.`
+                : `${connected} trainers ready. Everyone gets 10 seconds to read the first prompt.`}
+            </p>
+          </>
         ) : (
           <div className={`${card} flex items-center justify-center gap-2 py-4 text-cream/80`}>
             <Ball className="h-5 w-5 animate-spin" /> Waiting for the host to start…

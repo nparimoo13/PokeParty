@@ -24,7 +24,7 @@ function layoutBackground(W: number, H: number, floorY: number) {
   // narrow ones the middle of the picture is shown. A touch of zoom lets the rune circle sit
   // nearer the Gyarados.
   let best = { h: H, offY: 0, err: Infinity };
-  for (const zoom of [1, 1.05, 1.1]) {
+  for (const zoom of [1, 1.05, 1.1, 1.15, 1.2, 1.25]) {
     const h = H * zoom;
     const offY = clamp(floorY - RUNE.y * h, H - h, 0);
     const err = Math.abs(offY + RUNE.y * h - floorY);
@@ -348,14 +348,26 @@ function Stage({
   const cx = W / 2;
   const cy = insetTop + areaH / 2;
   const crowded = players.length > 6;
-  const unit = clamp(Math.min(W * 0.17, areaH * 0.27) * (crowded ? 0.85 : 1), 52, 200);
-  const ry = Math.max(40, (areaH - unit * 1.3) / 2);
-  const rx = clamp(W / 2 - unit * 0.62, 40, ry * 2.4);
-  const seats = seatsFor(players, me, cx, cy, rx, ry);
-  const bossW = clamp(Math.min(W * 0.32, 2 * ry - unit * 1.1, areaH * 0.6), 90, 480);
-  const boss = { x: cx, y: cy - bossW * 0.04 };
-  const bg = layoutBackground(W, H, boss.y + bossW * 0.3);
-
+  const unit = clamp(Math.min(W * 0.17, areaH * 0.24) * (crowded ? 0.85 : 1), 52, 200);
+  // The rune circle on the floor is the middle of the room: the Magikarp stand round it, every one
+  // the same distance from the Gyarados, which hovers above the middle of the circle.
+  const bg = layoutBackground(W, H, cy);
+  const ryMax = Math.max(30, areaH / 2 - unit * 0.62);
+  const rxMax = clamp(W / 2 - unit * 0.62, 40, 2000);
+  const ringRx = Math.min((bg.runeW / 2) * 1.05, rxMax);
+  const ringRy = Math.min(ringRx * 0.72, ryMax);
+  // With a big crowd, widen the ring (up to the edges of the play area) so the pedestals don't pile up.
+  const perimeter = 2 * Math.PI * Math.sqrt((ringRx * ringRx + ringRy * ringRy) / 2);
+  const grow = Math.max(1, (players.length * unit * 0.95) / perimeter);
+  const rx = Math.min(ringRx * grow, rxMax);
+  const ry = Math.min(ringRy * grow, ryMax);
+  // Centre the ring on the painted circle, as far as the formation still fits between the HUD above and below.
+  const ringY = clamp(bg.runeY, insetTop + ry + unit * 0.55 + 6, H - insetBottom - ry - unit * 0.64 - 2);
+  // A pedestal's stone top sits ~0.35 units below its Magikarp, so the Magikarp ring is centred on the Gyarados.
+  const seats = seatsFor(players, me, cx, ringY + unit * 0.07, rx, ry);
+  const bossW = clamp(Math.min(W * 0.3, 2 * ry - unit * 1.45, areaH * 0.55), 70, 480);
+  // (The Gyarados art has some empty space above it, so nudge the sprite down to centre the creature itself.)
+  const boss = { x: cx, y: ringY - unit * 0.35 + bossW * 0.12 };
   // --- Who the Gyarados is looking at ---
   const idxOf = (id: string | null) => (id == null ? -1 : players.findIndex((p) => p.id === id));
   const aim = idxOf(beam?.playerId ?? activeId);
@@ -422,7 +434,7 @@ function Stage({
       />
       <div
         className="absolute z-[5] -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/40 blur-md"
-        style={{ left: cx, top: bg.runeY, width: bossW * 0.75, height: bossW * 0.18 }}
+        style={{ left: cx, top: ringY, width: bossW * 0.75, height: bossW * 0.18 }}
       />
 
       {/* Players */}
@@ -543,8 +555,11 @@ function Stage({
       {/* Jirachi arrives to bless a player with an extra life. */}
       {blessed && <Blessing key={blessed.id} seat={seats[Math.max(0, players.findIndex((p) => p.id === blessed.playerId))]} unit={unit} W={W} />}
 
-      {/* Status readout */}
-      <div className="absolute z-[35] -translate-x-1/2 -translate-y-1/2" style={{ left: cx, top: boss.y + bossW * 0.36 + 10 }}>
+      {/* Status readout: tucked into the bottom-left corner so it never covers the Magikarp or Gyarados. */}
+      <div
+        className="absolute z-[35] -translate-x-1/2 -translate-y-1/2"
+        style={{ left: clamp(W * 0.2, 70, 300), top: Math.max(insetTop + 40, H - insetBottom - 30) }}
+      >
         {center}
       </div>
     </div>

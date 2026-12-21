@@ -1,4 +1,4 @@
-import type { CategoryId, GenRange } from "../../shared/categories";
+import type { CategoryId, DifficultyId, GenRange } from "../../shared/categories";
 import type { Dataset, Domain } from "../dataset";
 
 export type PromptContext = {
@@ -17,6 +17,11 @@ export type PromptTemplate<P> = {
   id: string;
   category: CategoryId;
   domain: Domain;
+  /**
+   * How hard this prompt is. Easy appears at every setting; Party is the default night-in set;
+   * Hard (Pokédex Complete) is the Smogon-style stuff.
+   */
+  difficulty: DifficultyId;
   /** Prompts whose distinct answers (after the generation filter) fall below this are skipped. */
   minAnswers: number;
   text: (params: P, ctx: PromptContext) => string;
@@ -25,7 +30,7 @@ export type PromptTemplate<P> = {
   validAnswers: (params: P, ctx: PromptContext) => Iterable<string>;
 };
 
-/** Identity helper that keeps each template's params type checked. */
-export function defineTemplate<P>(t: PromptTemplate<P>): PromptTemplate<P> {
-  return t;
+/** Identity helper that keeps each template's params type checked. Untagged templates are Party. */
+export function defineTemplate<P>(t: Omit<PromptTemplate<P>, "difficulty"> & { difficulty?: DifficultyId }): PromptTemplate<P> {
+  return { difficulty: "party", ...t };
 }

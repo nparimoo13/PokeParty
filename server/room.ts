@@ -2,7 +2,14 @@ import { randomBytes } from "node:crypto";
 import type { Dataset, Entity } from "../src/engine/dataset";
 import { judgeAnswer } from "../src/engine/matcher";
 import { generatePrompt, scoreAnswer, type Prompt } from "../src/engine/prompts/generate";
-import { ALL_CATEGORY_IDS, MAX_GEN, MIN_GEN, type CategoryId } from "../src/shared/categories";
+import {
+  ALL_CATEGORY_IDS,
+  DIFFICULTY_CATEGORIES,
+  MAX_GEN,
+  MIN_GEN,
+  isDifficultyId,
+  type CategoryId,
+} from "../src/shared/categories";
 import {
   ANSWERS_PER_PLAYER,
   BLESSING_THRESHOLD,
@@ -26,7 +33,8 @@ import {
 import { BOT_NAMES, planTurn } from "./bots";
 import type { UsageStore } from "./usage";
 
-export const INTRO_MS = 3000;
+/** First prompt of a game: long enough for everyone to read it before turns start. */
+export const INTRO_MS = 10_000;
 /** Shorter "get ready" when a timeout rotates in a fresh prompt mid-game. */
 export const ROTATE_INTRO_MS = 2000;
 export const ROUND_OVER_MS = 3500;
@@ -260,6 +268,11 @@ export class Room {
       s.lives = clamp(patch.lives, SETTING_LIMITS.lives.min, SETTING_LIMITS.lives.max, s.lives);
       for (const p of this.players) p.lives = s.lives;
     }
+    if (patch.difficulty !== undefined && isDifficultyId(patch.difficulty)) {
+      s.difficulty = patch.difficulty;
+      // Switching difficulty also loads its default categories, unless the host sent their own set.
+      if (!Array.isArray(patch.categories)) s.categories = [...DIFFICULTY_CATEGORIES[patch.difficulty]];
+    }
     if (Array.isArray(patch.categories)) {
       const valid = patch.categories.filter((c): c is CategoryId => ALL_CATEGORY_IDS.includes(c as CategoryId));
       if (valid.length) s.categories = [...new Set(valid)];
@@ -380,8 +393,14 @@ export class Room {
     const rng = this.deps.rng ?? Math.random;
     const avoid = new Set(this.recentPrompts);
     const prompt =
-      generatePrompt(ds, { categories: this.settings.categories, gens: this.settings.gens, rng, avoid }) ??
-      generatePrompt(ds, { gens: this.settings.gens, rng, avoid });
+      generatePrompt(ds, {
+        categories: this.settings.categories,
+        gens: this.settings.gens,
+        difficulty: this.settings.difficulty,
+        rng,
+        avoid,
+      }) ??
+      generatePrompt(ds, { gens: this.settings.gens, difficulty: this.settings.difficulty, rng, avoid });
     if (!prompt) {
       this.endGame();
       return;

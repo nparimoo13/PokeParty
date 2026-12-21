@@ -66,10 +66,13 @@ tests/          unit tests
 ### Question engine
 
 Each prompt is a `PromptTemplate` (`src/engine/prompts/templates.ts` and `templates-extra.ts`) with `text`,
-`generateParams`, `validAnswers`, and `minAnswers`. There are 115 templates across 11 categories:
-base stats, types, abilities, moves, evolution, generations and names, legendaries and groups,
-Pokédex trivia, characters, items, and places. The generator picks a category, then a template,
-and rerolls when a combination has too few answers under the room's generation filter.
+`generateParams`, `validAnswers`, `minAnswers`, and a `difficulty` (`easy` / `party` / `hard`). There are
+115 templates across 11 categories: base stats, types, abilities, moves, evolution, generations and names,
+legendaries and groups, Pokédex trivia, characters, items, and places. The generator picks a category,
+then a template that fits the room's difficulty, and rerolls when a combination has too few answers under
+the room's generation filter. Easy is famous Pokémon, types, starters and Gym Leaders; Party (the default)
+adds middle-difficulty questions; Pokédex Complete unlocks Smogon-style trivia (stat thresholds, priority,
+catch rate, letter-of-the-alphabet abilities, and the rest of the deep cuts).
 
 Answer matching (`src/engine/matcher.ts`):
 
@@ -94,8 +97,11 @@ The socket server (`server/`) is authoritative: it owns the timer, turn order, v
 and scoring. Clients only ever receive the prompt text, the answer count, and the answers already
 claimed, never the answer list.
 
-- **Rooms:** 4-letter codes, 2–8 players. The host sets the turn timer (default 10s, the same for every turn all game),
-  lives (default 3), categories, and a generation range.
+- **Rooms:** 4-letter codes, 2–8 players. The host hits **Start game** once at least two trainers are in (a test bot
+  counts). The first prompt stays up for 10 seconds so everyone can read it, then turns begin. The host also sets
+  difficulty (Easy / Party / Pokédex Complete; default Party), the turn timer (default 10s, the same for every turn
+  all game), lives (default 3), categories, and a generation range. Party starts with types, starters, gyms,
+  evolutions and famous Pokémon; Pokédex Complete turns on stats, abilities and Pokédex trivia too.
 - **Turns:** a valid answer goes on the wall with its sprite and points. "Already said!" and
   wrong answers let you keep typing until the clock runs out. A timeout costs a heart.
 - **Type ahead:** your box stays active on other players' turns, so you can have an answer ready.

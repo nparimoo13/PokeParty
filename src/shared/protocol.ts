@@ -2,7 +2,7 @@
  * Wire protocol between the Next.js client and the Socket.IO game server.
  * Everything here is safe to send to clients: no answer keys, only claimed answers.
  */
-import type { CategoryId, GenRange } from "./categories";
+import { DIFFICULTY_CATEGORIES, type CategoryId, type DifficultyId, type GenRange } from "./categories";
 
 export type Phase = "lobby" | "intro" | "turn" | "roundOver" | "gameOver";
 export type RarityTier = "common" | "uncommon" | "rare" | "ultra";
@@ -12,6 +12,8 @@ export type Settings = {
   /** Seconds per turn. It stays the same for the whole game. */
   turnSeconds: number;
   lives: number;
+  /** Easy / Party / Pokédex Complete. Caps how hard the prompts can get. */
+  difficulty: DifficultyId;
   categories: CategoryId[];
   gens: GenRange;
 };
@@ -180,7 +182,8 @@ export interface ServerToClientEvents {
 export const DEFAULT_SETTINGS: Settings = {
   turnSeconds: 10,
   lives: 3,
-  categories: ["stats", "types", "abilities", "moves", "evolution", "generations", "groups", "pokedex", "characters", "items", "places"],
+  difficulty: "party",
+  categories: [...DIFFICULTY_CATEGORIES.party],
   gens: { min: 1, max: 9 },
 };
 

@@ -221,7 +221,7 @@ export function GameView({ state, me, actions, onLeave }: { state: TimedState; m
         <p className="py-1 text-lg font-semibold uppercase tracking-wide text-orange-300">💥 Hyper Beam!</p>
       ) : state.phase === "intro" ? (
         <>
-          <p className="text-[11px] uppercase tracking-widest text-teal-200/70">{state.round > 1 ? "New prompt" : "Get ready"}</p>
+          <p className="text-[11px] uppercase tracking-widest text-teal-200/70">{state.round > 1 ? "New prompt" : "Read the prompt"}</p>
           <p className="text-2xl font-bold leading-none text-white">{phaseRemaining == null ? "…" : Math.ceil(phaseRemaining / 1000)}</p>
         </>
       ) : state.phase === "roundOver" ? (
